@@ -12,8 +12,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response
 
+from tsz_agent.api import multiselect, v1
 from tsz_agent.api import supervisor as supervisor_api
-from tsz_agent.api import v1
 from tsz_agent.api.problems import Problem
 from tsz_agent.chatgpt_auth import AuthStore, drain_token_tasks
 from tsz_agent.chatgpt_login import (
@@ -136,5 +136,6 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
 
     service_auth = [Depends(authorized)]
     app.include_router(supervisor_api.build_router(settings, store), dependencies=service_auth)
+    app.include_router(multiselect.build_router(settings), dependencies=service_auth)
     app.include_router(v1.build_router(settings, store, probes, chatgpt), dependencies=service_auth)
     return app

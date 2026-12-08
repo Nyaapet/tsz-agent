@@ -10,8 +10,20 @@ from tsz_agent.config import Settings
 OUTPUT_LIMIT = 2400
 
 
+def _unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    result = dict(pairs)
+    if len(result) != len(pairs):
+        raise ValueError("duplicate JSON object key")
+    return result
+
+
 async def complete(
-    settings: Settings, instruction: str, context: dict[str, Any], *, classify_failure: bool = False
+    settings: Settings,
+    instruction: str,
+    context: dict[str, Any],
+    *,
+    classify_failure: bool = False,
+    reject_duplicate_keys: bool = False,
 ) -> tuple[object, dict[str, Any]]:
     if not settings.deepseek_api_key:
         raise ValueError("model_unavailable")
@@ -42,7 +54,10 @@ async def complete(
             receipt["failure_code"] = "model_incomplete"
         return None, receipt
     try:
-        return json.loads(reply.choices[0].message.content or ""), receipt
+        return json.loads(
+            reply.choices[0].message.content or "",
+            object_pairs_hook=_unique_json_object if reject_duplicate_keys else None,
+        ), receipt
     except ValueError:
         if classify_failure:
             receipt["failure_code"] = "model_json_invalid"
