@@ -1,6 +1,8 @@
 import hashlib
 import importlib.util
 import io
+import json
+import urllib.error
 import zipfile
 from pathlib import Path
 
@@ -14,6 +16,33 @@ spec.loader.exec_module(artifact)
 
 URL = "https://productionresultssa7.blob.core.windows.net/archive.zip?sig=fixture"
 IMAGE = b"fixture image"
+
+
+def test_locate_uses_the_trusted_repository_id(monkeypatch):
+    endpoint = "https://api.github.com/repositories/1435849482/actions/artifacts/25"
+    digest = "a" * 64
+    metadata = {
+        "id": 25,
+        "expired": False,
+        "workflow_run": {"id": 16},
+        "digest": f"sha256:{digest}",
+        "size_in_bytes": len(IMAGE),
+    }
+
+    class Opener:
+        def open(self, request, *, timeout):
+            if request.full_url == endpoint:
+                return io.StringIO(json.dumps(metadata))
+            assert request.full_url == f"{endpoint}/zip"
+            raise urllib.error.HTTPError(request.full_url, 302, "Found", {"Location": URL}, None)
+
+    monkeypatch.setenv("GH_TOKEN", "fixture")
+    monkeypatch.setattr(artifact, "opener", Opener)
+    assert artifact.locate("25", 16, len(IMAGE)) == {
+        "url": URL,
+        "archive_bytes": len(IMAGE),
+        "archive_sha256": digest,
+    }
 
 
 @pytest.mark.parametrize(

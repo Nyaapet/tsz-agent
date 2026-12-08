@@ -15,7 +15,7 @@ import zipfile
 from pathlib import Path
 from typing import Any
 
-REPO = "LonelyFellas/tsz-agent"
+REPO_ID = 1435849482
 FILENAME = "image.tar.gz"
 BLOCK = 1024 * 1024
 
@@ -65,7 +65,7 @@ def check_archive(archive: dict[str, Any], image_bytes: int) -> None:
 
 def locate(artifact_id: str, run_id: int, image_bytes: int) -> dict[str, Any]:
     require(bool(re.fullmatch(r"[1-9][0-9]*", artifact_id)) and run_id > 0, "invalid_artifact_id")
-    endpoint = f"https://api.github.com/repos/{REPO}/actions/artifacts/{artifact_id}"
+    endpoint = f"https://api.github.com/repositories/{REPO_ID}/actions/artifacts/{artifact_id}"
     headers = {
         "Authorization": f"Bearer {os.environ['GH_TOKEN']}",
         "Accept": "application/vnd.github+json",
