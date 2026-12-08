@@ -27,10 +27,13 @@ def executable(directory: Path, filename: str, content: str) -> None:
     ("changes", "expected"),
     [
         ({}, 0),
+        ({"head_repository": {"id": 1435849482, "full_name": "LonelyFellas/tsz-agent"}}, 0),
         ({"main": "e" * 40}, 3),
         ({"latest": 17}, 3),
         ({"run_attempt": 2}, 3),
-        ({"head_repository": {"full_name": "fork/tsz-agent"}}, 1),
+        ({"head_repository": {"id": 42, "full_name": "Nyaapet/tsz-agent"}}, 1),
+        ({"head_repository": None}, 1),
+        ({"head_branch": "feature"}, 1),
         ({"event": "pull_request"}, 1),
         ({"status": "in_progress", "conclusion": None}, 1),
         ({"conclusion": "failure"}, 1),
@@ -42,7 +45,7 @@ def test_ci_gate_only_accepts_current_successful_main_push(tmp_path, changes, ex
         "latest": RUN_ID,
         "name": "CI",
         "head_sha": SHA,
-        "head_repository": {"full_name": "LonelyFellas/tsz-agent"},
+        "head_repository": {"id": 1435849482, "full_name": "Nyaapet/tsz-agent"},
         "head_branch": "main",
         "event": "push",
         "run_number": RUN_NUMBER,
@@ -59,6 +62,7 @@ import os
 import sys
 data = json.loads(os.environ["FAKE_CI"])
 uri = sys.argv[2]
+assert uri.startswith("repositories/1435849482/"), uri
 if uri.endswith("/git/ref/heads/main"):
     print(data["main"])
 elif "/actions/workflows/ci.yml/runs?" in uri:

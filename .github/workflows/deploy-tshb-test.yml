@@ -18,8 +18,8 @@ concurrency:
 jobs:
   deploy:
     if: >-
-      github.repository == 'LonelyFellas/tsz-agent' &&
-      github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.repository_id == '1435849482' &&
+      github.event.workflow_run.head_repository.id == github.repository_id &&
       github.event.workflow_run.head_branch == 'main' &&
       github.event.workflow_run.event == 'push' &&
       github.event.workflow_run.conclusion == 'success' &&
