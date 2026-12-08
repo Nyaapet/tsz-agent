@@ -16,6 +16,14 @@ Rust 校验当前编辑权限和草稿版本，填充编辑者、词条和材料
 
 词库助手使用 `/v1/lexicon-assistant/*`。携带 `x-tsz-assistant-version: 2` 时 Rust 按协商能力提供 `tools`，包括 `find_entries` 和 `check_draft`。未传工具时沿用原四种工具。模型仅提出读取动作，工具由 Rust 按当前编辑权限执行。问答支持 `/v1/lexicon-assistant/step/stream` 的 NDJSON 事件，词形建议与问答共享版本化[填词规则](../src/tsz_agent/rules/lexicon_filling.md)。
 
+## 多选候选离线审核
+
+Rust 后台任务使用服务凭据调用 `POST /v2/learning/multiselect/expand` 和 `POST /v2/learning/multiselect/review`。Agent 默认关闭该能力。启用时设置 `TSZ_AGENT_MULTISELECT_REVIEW_ENABLED=true` 和 `DEEPSEEK_API_KEY`。每个请求最多调用模型一次，并记录模型名及可用的 token 用量。开练读取 Rust 保存的审核结果，模型请求在后台执行。
+
+两个接口都接收题干、词形、词性、2–8 个正确词义及其可选例句，以及目标词的其他已发布词义。至少两个正确词义须展示给学生，隐藏的正确词义也要参与比较。召回接口对每个正确词义返回 1–8 组中英检索词。审核接口额外接收 2–12 个已发布候选。例句为词义提供证据，题干自身决定作答范围。
+
+审核结果仅引用本次请求的短编号，编号须逐字匹配。候选 `eligible` 须与全部正确词义 `distinct`，并满足同场景的辨析价值。可能正确或词义重叠的候选为 `reject`，证据不足为 `uncertain`。当展示的正确词义重叠或题干存在歧义，Agent 可以返回 `pause: true` 和空审核数组。重复编号、重复 JSON 字段、漏审、未知编号和无效模型结果返回 503 `model_output_invalid`。未启用或模型连接失败返回 503 `multiselect_review_unavailable`。Rust 负责发布版本核对、最终排重及排序。
+
 ## 旧版命题协议
 
 以下接口用于维护历史兼容链路。当前 Rust 已移除 `/api/internal/agent/v1/requests/{external_request_id}` 和旧命题管理工作台。Agent 的 `/v1/runs`、`/v1/review-events` 与 worker 仍保留，用于处理受支持旧版本的协议或本地隔离回归。

@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     tsz_service_token: SecretStr
     deepseek_api_key: SecretStr | None = Field(default=None, validation_alias="DEEPSEEK_API_KEY")
     supervisor_enabled: bool = False
+    multiselect_review_enabled: bool = False
     supervisor_run_limit: int = Field(default=12, ge=1, le=50)
     supervisor_model_url: str = "https://api.deepseek.com"
     dictionary_search_key: SecretStr | None = None
