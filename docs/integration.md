@@ -14,6 +14,12 @@ Agent 的契约以 [OpenAPI](openapi.json) 和实际 Pydantic 模型为准。请
 
 Rust 校验当前编辑权限和草稿版本，填充编辑者、词条和材料，再调用 Agent。智能词库以 `GET /v2/lexicon/capability` 查询启用状态，`POST /v2/lexicon/advance` 推进板块并返回候选、来源和进度。`/v2/lexicon/candidates` 查询可复用结果，`/v2/lexicon/refresh` 显式生成新结果，`/v2/lexicon/dictionary-reference` 读取指定外部词典。Rust 校验结果的 run、草稿和快照绑定，编辑从后台显式回填和保存。[候选复用、兼容与验收](features/lexicon-candidate-reuse/README.md)
 
+词条助手后台任务使用受服务凭据保护的 `POST /v2/lexicon/entry-assistant/advance`。请求沿用板块输入，不接受客户端提供模型。只有同时设置 `TSZ_AGENT_SUPERVISOR_ENABLED=true` 和 `TSZ_AGENT_ENTRY_ASSISTANT_MODEL=deepseek-v4.1-flash-free` 才启用，旧的 `/v2/lexicon/advance`、全局出题模型和板块候选缓存不变。新 run 固定 OpenCode 路由，和旧板块分别计入每编辑者的限流窗口，不复用旧候选；同一 run 原样重放，已选模型不可用或回执不符时返回阶段失败，不切换模型。服务回执可核对 OpenCode 会话绑定；原生推理响应不提供供应商模型 ID 或 token 时，不推断这些字段。后台任务编排和独立的例句语义复核由后续阶段消费此调用路径。
+
+整词候选同时适用于英美时，`pattern` 和 `english` 对应 `scope.target`，`other_pattern` 和 `other_english` 对应另一英语地区。两侧写法相同时也可明确返回相同内容。释义候选的可选 `grammar` 指向同一 run 中 `proposals.grammar` 的零基索引，候选的基本词性必须与当前词义匹配。拿不准的地区内容或关联可以省略。Rust 根据请求中的 `grammar_sub_pos` 再验证细分词性并补写草稿。
+
+例句语义复核走 `POST /v2/lexicon/entry-assistant/review-examples`，复用 B0 固定模型配置。每批最多 12 个短编号检查项，只包含词头、语言、原文和该项所需的当前词义或译文；用法检查在有创建词典参考时带少量来源摘录。返回每项 `consistent`、`mismatch` 或 `unclear`，模型无法调用或结果不完整时返回 `503`。Agent 不接收业务节点 ID，也不写确认记录或发布状态；Rust 自行校验编号和模型路由，保存当前版本疑点并处理编辑逐条确认。
+
 词库助手使用 `/v1/lexicon-assistant/*`。携带 `x-tsz-assistant-version: 2` 时 Rust 按协商能力提供 `tools`，包括 `find_entries` 和 `check_draft`。未传工具时沿用原四种工具。模型仅提出读取动作，工具由 Rust 按当前编辑权限执行。问答支持 `/v1/lexicon-assistant/step/stream` 的 NDJSON 事件，词形建议与问答共享版本化[填词规则](../src/tsz_agent/rules/lexicon_filling.md)。
 
 ## 多选候选离线审核

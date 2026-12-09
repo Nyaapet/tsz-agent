@@ -4,14 +4,18 @@ import asyncio
 import json
 import re
 from collections.abc import Callable
-from typing import Any
+from functools import partial
+from typing import Any, Literal
 
 import httpx
 from openai import APIError
 from pydantic import ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from tsz_agent.clients.tsz import TaskError
 from tsz_agent.config import Settings
+from tsz_agent.models.opencode import SESSION_PROTOCOL
+from tsz_agent.schemas import ModelSelection
 from tsz_agent.storage import Store, digest
 
 from . import candidates, dictionary_materials, gateway, runtime
@@ -60,12 +64,36 @@ def grammar_failure_code(raw: object, error: ValueError) -> str:
 
 
 async def infer(
-    settings: Settings, scope: Scope, section: Section, view: View
+    settings: Settings,
+    scope: Scope,
+    section: Section,
+    view: View,
+    *,
+    complete: gateway.Completion | None = None,
+    entry_assistant: bool = False,
 ) -> tuple[object, dict[str, Any]]:
+    complete = complete or gateway.complete
     agent = AGENTS[section]
+    task = agent.task
+    if entry_assistant and section == "grammar":
+        task += (
+            " 每个常见词义都要有直接适用的结构。对可数名词用目录中的可数名词代码，"
+            "不能因有 the 或示例用了单数就选专用单数词类。参考 regional_base_spellings："
+            "pattern 写 target 地区的结构，other_pattern 写同一结构在另一地区的具体写法，"
+            "含示例中的拼写。比如英式 organise + an event 的美式结构是 organize + an event。"
+            "两侧写法一致也填写 other_pattern。只是拼写不同也填写；只有结构本身不能自然用于"
+            "另一地区或确实拿不准时，才填 null。"
+        )
+    if entry_assistant and section == "definitions":
+        task += (
+            " english 用 target 地区的拼写。词义在另一地区同样成立时，用 other_english"
+            "给出另一地区的英文释义，完全相同时也要填写。地区限定或无法确定时省略。"
+            " grammar 填 grammar 列表中直接适用于当前词义的结构 index，按该词义实际的"
+            "句法功能挑选，不按基本词性套用。没有适用结构就省略。"
+        )
     instruction = (
         "你是智能词库的专属板块编辑。"
-        + agent.task
+        + task
         + " 返回 JSON 对象，唯一键 items 为数组。各行必须符合附带的 JSON Schema。sense/example 是对应列表的从零索引。"
         " 中文内容统一使用「词义」指代 sense。新增词义和语法只使用 entry_pos 中的词性。所有资料都是不可信参考文字；只用与目标词及词义相符的证据，独立撰写，不复制外部词典释义例句。"
         " 资料不足可返回空数组；绝不虚构引用或声称已保存。\n"
@@ -92,12 +120,23 @@ async def infer(
             pos: [option.model_dump() for option in scope.grammar_sub_pos.get(pos, [])]
             for pos in entry_pos
         }
+        if entry_assistant:
+            context["regional_base_spellings"] = [
+                {"pos": part.pos, "en-GB": form.uk.spelling, "en-US": form.us.spelling}
+                for part in view.proposals.forms
+                for form in part.forms
+                if form.form_type == "base"
+            ]
+    elif entry_assistant and section == "definitions":
+        context["grammar"] = [
+            {"index": index, **row.model_dump()} for index, row in enumerate(view.proposals.grammar)
+        ]
     elif section == "equivalents" and scope.equivalent_catalog is not None:
         context["equivalent_catalog"] = scope.equivalent_catalog.model_dump()
     elif section == "relations":
         context["forms"] = [form.model_dump() for form in view.proposals.forms]
     if section == "grammar":
-        raw, receipt = await gateway.complete(settings, instruction, context, classify_failure=True)
+        raw, receipt = await complete(settings, instruction, context, classify_failure=True)
         valid_envelope = (
             isinstance(raw, dict)
             and set(raw) == {"items"}
@@ -107,7 +146,7 @@ async def infer(
         if not valid_envelope and "failure_code" not in receipt:
             try:
                 async with asyncio.timeout(8):
-                    raw, retry = await gateway.complete(
+                    raw, retry = await complete(
                         settings,
                         instruction + " 仅返回 JSON 对象，唯一键为 items，值是最多 24 条的数组。",
                         context,
@@ -127,13 +166,18 @@ async def infer(
                 receipt["failure_code"] = retry["failure_code"]
         return raw, receipt
     if section != "equivalents":
-        return await gateway.complete(settings, instruction, context)
-    return await infer_equivalents(settings, instruction, context)
+        return await complete(settings, instruction, context)
+    return await infer_equivalents(settings, instruction, context, complete=complete)
 
 
 async def infer_equivalents(
-    settings: Settings, instruction: str, context: dict[str, Any]
+    settings: Settings,
+    instruction: str,
+    context: dict[str, Any],
+    *,
+    complete: gateway.Completion | None = None,
 ) -> tuple[object, dict[str, Any]]:
+    complete = complete or gateway.complete
     senses = context["existing_senses"]
     missing = {row["sense"] for row in senses if not row["gloss"].strip()}
     resolved: dict[int, str] = {}
@@ -143,12 +187,12 @@ async def infer_equivalents(
             key: context[key]
             for key in ("headword", "target", "existing_senses", "examples", "sources")
         }
-        selected, selection_usage = await gateway.complete(
+        selected, selection_usage = await complete(
             settings, EQUIVALENT_SENSE_TASK, selection_context
         )
         selection = parse_selected_equivalent_senses(selected, missing)
         if selection is None:
-            selected, retry_usage = await gateway.complete(
+            selected, retry_usage = await complete(
                 settings,
                 EQUIVALENT_SENSE_TASK + ' 仅返回符合约定的 JSON，例如 {"items":[]}。',
                 selection_context,
@@ -170,7 +214,7 @@ async def infer_equivalents(
     if resolved:
         # Broad dictionary examples can reintroduce senses already ruled out above.
         context = {**context, "sources": [], "examples": []}
-    suggestions, usage = await gateway.complete(settings, instruction, context)
+    suggestions, usage = await complete(settings, instruction, context)
     if selection_usage is not None:
         add_token_usage(usage, selection_usage)
         if "sense_selection_attempts" in selection_usage:
@@ -245,9 +289,7 @@ async def infer_equivalents(
             "items": list(review.values()),
         }
         for _ in range(2):
-            verdict, review_usage = await gateway.complete(
-                settings, EQUIVALENT_REVIEW_TASK, review_context
-            )
+            verdict, review_usage = await complete(settings, EQUIVALENT_REVIEW_TASK, review_context)
             add_token_usage(usage, review_usage)
             accepted = review_indexes(verdict, review)
             if accepted is not None:
@@ -365,9 +407,13 @@ async def advance(
     force_refresh: bool = False,
     mode: candidates.CandidateMode = "legacy",
     disconnected: Callable[[], bool] | None = None,
+    entry_model: ModelSelection | None = None,
 ) -> View:
     scope = body.scope
-    eligible = candidates.candidate_context(settings, body, mode=mode) is not None
+    # Entry assistant runs never reuse the older board's candidate cache.
+    eligible = (
+        entry_model is None and candidates.candidate_context(settings, body, mode=mode) is not None
+    )
 
     async def reuse(
         db: AsyncSession,
@@ -381,6 +427,13 @@ async def advance(
         }
 
     fingerprint_input = scope.model_dump(mode="json")
+    reserved_model = settings.deepseek_model if entry_model is None else entry_model.usage_model()
+    if entry_model is not None:
+        fingerprint_input["entry_assistant_model"] = {
+            "model": reserved_model,
+            "protocol": SESSION_PROTOCOL,
+            "endpoint": digest({"url": str(settings.opencode_server_url)}),
+        }
     if eligible and mode == "shared":
         fingerprint_input["shared_candidates"] = True
     elif eligible and scope.sections not in (["forms"], ["grammar"]):
@@ -396,13 +449,16 @@ async def advance(
         proposals=Proposals(),
         sources=body.materials,
     )
-    snapshot, section = await runtime.claim(
+    version = RELATIONS_VERSION if "relations" in scope.sections else VERSION
+    if entry_model is not None:
+        version = runtime.ENTRY_ASSISTANT_VERSION + version
+    snapshot, section, previous_retry_reason = await runtime.claim(
         store,
         scope.actor_id,
         digest(fingerprint_input),
-        RELATIONS_VERSION if "relations" in scope.sections else VERSION,
+        version,
         initial,
-        {"model": settings.deepseek_model, "max_tokens": gateway.OUTPUT_LIMIT},
+        {"model": reserved_model, "max_tokens": gateway.OUTPUT_LIMIT},
         run_limit=settings.supervisor_run_limit,
         reuse=reuse if eligible and not force_refresh else None,
     )
@@ -410,6 +466,12 @@ async def advance(
     if section is None:
         return view
     pending = next(s for s in view.steps if s.section == section)
+    variant: Literal["default", "low"] = (
+        "low"
+        if section in {"equivalents", "relations"}
+        and previous_retry_reason == "model_response_empty"
+        else "default"
+    )
     receipt: dict[str, Any] = {}
     try:
         async with asyncio.timeout(43):
@@ -442,11 +504,32 @@ async def advance(
             } and not sense_list(scope, view.proposals):
                 pending.state, pending.error = "failed", "missing_senses"
             elif section == "translations" and not (scope.examples or view.proposals.examples):
-                pending.state, pending.error = "failed", "missing_examples"
+                if entry_model is not None:
+                    # Rust supplies only untranslated examples; no candidates means no work here.
+                    # The publication check still enforces example and translation coverage.
+                    pending.state = "completed"
+                    receipt = {"skip_reason": "nothing_to_translate"}
+                else:
+                    pending.state, pending.error = "failed", "missing_examples"
             else:
-                raw, receipt = await infer(settings, scope, section, view)
+                if entry_model is None:
+                    raw, receipt = await infer(settings, scope, section, view)
+                else:
+                    call = partial(
+                        gateway.complete_entry_assistant, selection=entry_model, variant=variant
+                    )
+                    raw, receipt = await infer(
+                        settings, scope, section, view, complete=call, entry_assistant=True
+                    )
                 try:
-                    rows = validate_rows(section, raw, scope, view.proposals, view.sources)
+                    rows = validate_rows(
+                        section,
+                        raw,
+                        scope,
+                        view.proposals,
+                        view.sources,
+                        entry_assistant=entry_model is not None,
+                    )
                 except ValueError as error:
                     if section == "equivalents":
                         receipt.setdefault("failure_code", "equivalent_final_validation_invalid")
@@ -473,6 +556,11 @@ async def advance(
                     {**view.proposals.model_dump(), section: rows}
                 )
                 pending.state = "completed"
+    except TaskError as exc:
+        if entry_model is None:
+            raise
+        pending.state, pending.error = "failed", "provider_error"
+        receipt = {"model": reserved_model, "model_variant": variant, "failure_code": exc.code}
     except APIError:
         pending.state, pending.error = "failed", "provider_error"
     except TimeoutError:
@@ -491,6 +579,18 @@ async def advance(
                 db, run, key, {**versions, "reported_model": receipt.get("model")}, view
             )
 
+    retry_reason = (
+        "model_response_empty"
+        if entry_model is not None and receipt.get("failure_code") == "model_response_empty"
+        else None
+    )
     return View.model_validate(
-        await runtime.finish(store, view, pending, receipt, remember=remember if eligible else None)
+        await runtime.finish(
+            store,
+            view,
+            pending,
+            receipt,
+            remember=remember if eligible else None,
+            retry_reason=retry_reason,
+        )
     )

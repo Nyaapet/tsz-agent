@@ -5,7 +5,7 @@ from fastapi import APIRouter, Request
 
 from tsz_agent.config import Settings
 from tsz_agent.storage import Store
-from tsz_agent.supervisor import candidates, lexicon, workflow
+from tsz_agent.supervisor import candidates, example_review, gateway, lexicon, workflow
 from tsz_agent.supervisor.runtime import AdmissionLimit
 
 from .problems import Problem
@@ -48,9 +48,16 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
         return reference
 
     async def execute(
-        request: Request, body: lexicon.Input, *, refresh: bool = False
+        request: Request,
+        body: lexicon.Input,
+        *,
+        refresh: bool = False,
+        entry_assistant: bool = False,
     ) -> lexicon.View:
-        if not enabled():
+        entry_model = gateway.entry_assistant_selection(settings) if entry_assistant else None
+        if entry_assistant and entry_model is None:
+            raise Problem(503, "entry_assistant_model_unavailable")
+        if not entry_assistant and not enabled():
             raise Problem(503, "generation_unavailable")
         disconnected = asyncio.Event()
 
@@ -69,6 +76,7 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
                 force_refresh=refresh,
                 mode=candidate_mode(request),
                 disconnected=disconnected.is_set,
+                entry_model=entry_model,
             )
             # A replay can return a completed run generated before the current rules.
             for row in view.proposals.grammar:
@@ -86,6 +94,16 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
     @router.post("/lexicon/advance")
     async def advance_lexicon(request: Request, body: lexicon.Input) -> lexicon.View:
         return await execute(request, body)
+
+    @router.post("/lexicon/entry-assistant/advance")
+    async def advance_entry_assistant(request: Request, body: lexicon.Input) -> lexicon.View:
+        return await execute(request, body, entry_assistant=True)
+
+    @router.post("/lexicon/entry-assistant/review-examples")
+    async def review_examples(
+        body: example_review.ExampleReviewInput,
+    ) -> example_review.ExampleReviewResult:
+        return await example_review.review(settings, body)
 
     @router.post("/lexicon/refresh")
     async def refresh_lexicon(request: Request, body: lexicon.Input) -> lexicon.View:

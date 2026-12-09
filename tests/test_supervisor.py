@@ -10,6 +10,8 @@ from pydantic import SecretStr
 from sqlalchemy import delete, text, update
 
 from tsz_agent.app import create_app
+from tsz_agent.clients.tsz import TaskError
+from tsz_agent.models import opencode
 from tsz_agent.storage import Conflict
 from tsz_agent.supervisor import candidates, dictionary_materials
 from tsz_agent.supervisor import workflow as runtime
@@ -52,6 +54,475 @@ def request(sections):
         ),
         materials=[],
     )
+
+
+@pytest.mark.parametrize(
+    "provider_case", ["valid", "mismatch", "unavailable", "bad_caps", "bad_output"]
+)
+async def test_entry_assistant_fixed_model_does_not_reuse_legacy_candidates(
+    store, settings, monkeypatch, provider_case
+):
+    settings = settings.model_copy(
+        update={
+            "supervisor_enabled": True,
+            "deepseek_api_key": SecretStr("legacy-fixture"),
+            "entry_assistant_model": "deepseek-v4.1-flash-free",
+        }
+    )
+    body = request(["grammar"])
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    model = {"providerID": "opencode", "id": "deepseek-v4.1-flash-free", "variant": "default"}
+    sessions = []
+
+    async def legacy_complete(*args, **kwargs):
+        return {"items": [{"pos": "noun", "pattern": "tomorrow morning"}]}, {
+            "model": "deepseek-flash"
+        }
+
+    def native(req):
+        path = req.url.path
+        if req.method == "GET" and path == "/api/info":
+            return httpx.Response(200, json={"version": "2.1.4"})
+        if req.method == "GET" and path == "/api/plugin":
+            return httpx.Response(
+                200, json={"data": [{"id": opencode.BUDGET_PLUGIN, "state": {"status": "active"}}]}
+            )
+        if req.method == "GET" and path == "/api/model":
+            capabilities = (
+                None
+                if provider_case == "bad_caps"
+                else {"output": None if provider_case == "bad_output" else ["text"]}
+            )
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "providerID": "opencode",
+                            "id": "deepseek-v4.1-flash-free",
+                            "enabled": provider_case != "unavailable",
+                            "capabilities": capabilities,
+                        }
+                    ]
+                },
+            )
+        if req.method == "POST" and path == "/api/session":
+            payload = json.loads(req.content)
+            assert payload["model"] == model
+            assert payload["metadata"]["tszAgent"]["maxOutputTokens"] == 2400
+            sessions.append("create")
+            return httpx.Response(200, json={"data": {**payload, "id": "ses_b0test"}})
+        if req.method == "POST" and path == "/api/session/ses_b0test/generate":
+            data = {"text": '{"items":[{"pos":"noun","pattern":"tomorrow afternoon"}]}'}
+            if provider_case == "mismatch":
+                data["model"] = {"providerID": "opencode", "id": "wrong-model"}
+            return httpx.Response(200, json={"data": data})
+        if req.method == "DELETE" and path == "/api/session/ses_b0test":
+            sessions.append("delete")
+            return httpx.Response(204)
+        pytest.fail(f"unexpected gateway route: {req.method} {path}")
+
+    monkeypatch.setattr(runtime.gateway, "complete", legacy_complete)
+    monkeypatch.setattr(
+        opencode,
+        "client",
+        lambda _: httpx.AsyncClient(
+            transport=httpx.MockTransport(native), base_url="https://fixture.invalid"
+        ),
+    )
+    app = create_app(settings)
+    headers = {
+        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
+        "x-tsz-next-shared-candidates": "v1",
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url="http://agent.test", headers=headers
+    ) as client:
+        legacy = await client.post("/v2/lexicon/advance", json=body.model_dump(mode="json"))
+        assert (
+            legacy.status_code == 200
+            and legacy.json()["proposals"]["grammar"][0]["pattern"] == "tomorrow morning"
+        )
+        new_body = body.model_copy(deep=True)
+        new_body.scope.run_id = uuid4()
+        pinned = await client.post(
+            "/v2/lexicon/entry-assistant/advance", json=new_body.model_dump(mode="json")
+        )
+        assert pinned.status_code == 200, pinned.text
+        if provider_case == "valid":
+            assert pinned.json()["proposals"]["grammar"][0]["pattern"] == "tomorrow afternoon"
+        else:
+            assert pinned.json()["proposals"]["grammar"] == []
+            assert pinned.json()["steps"] == [
+                {"section": "grammar", "state": "failed", "error": "provider_error"}
+            ]
+        replay = await client.post(
+            "/v2/lexicon/entry-assistant/advance", json=new_body.model_dump(mode="json")
+        )
+        assert replay.json() == pinned.json()
+        incompatible = await client.post(
+            "/v2/lexicon/advance", json=new_body.model_dump(mode="json")
+        )
+        assert incompatible.status_code == 409
+    assert sessions == (["create", "delete"] if provider_case in {"valid", "mismatch"} else [])
+    async with store.sessions() as db:
+        run = await db.get(SupervisorRun, new_body.scope.run_id)
+        assert run.receipts["grammar"]["model"] == "opencode/opencode/deepseek-v4.1-flash-free"
+        if provider_case == "valid":
+            assert run.receipts["grammar"]["model_identity_basis"] == "opencode_session"
+            assert run.receipts["grammar"]["input_tokens"] is None
+        else:
+            code = "opencode_model_mismatch" if provider_case == "mismatch" else "model_unavailable"
+            assert run.receipts["grammar"]["failure_code"] == code
+
+
+async def test_entry_assistant_has_separate_admission_from_legacy_board(
+    store, settings, monkeypatch
+):
+    settings = settings.model_copy(
+        update={
+            "supervisor_enabled": True,
+            "supervisor_run_limit": 1,
+            "deepseek_api_key": SecretStr("legacy-fixture"),
+            "entry_assistant_model": "deepseek-v4.1-flash-free",
+        }
+    )
+
+    async def infer(*args, **kwargs):
+        return {"items": [{"pos": "noun", "pattern": "tomorrow morning"}]}, {}
+
+    monkeypatch.setattr(runtime, "infer", infer)
+    body = request(["grammar"])
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    urls = ["/v2/lexicon/entry-assistant/advance", "/v2/lexicon/advance"]
+    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(settings)),
+        base_url="http://agent.test",
+        headers=headers,
+    ) as client:
+        for url, status in [(urls[0], 200), (urls[1], 200), (urls[0], 429), (urls[1], 429)]:
+            body.scope.run_id = uuid4()
+            response = await client.post(url, json=body.model_dump(mode="json"))
+            assert response.status_code == status, response.text
+
+
+async def test_entry_assistant_carries_the_other_region_and_grammar_into_definitions(
+    store, settings, monkeypatch
+):
+    settings = settings.model_copy(
+        update={"supervisor_enabled": True, "entry_assistant_model": "deepseek-v4.1-flash-free"}
+    )
+    body = request(["forms", "grammar", "definitions"])
+    body.scope.headword = "centre"
+    body.scope.senses = [SenseContext(pos="noun", gloss="活动中心")]
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    grammar = {
+        "pos": "noun",
+        "pattern": "a centre for + noun",
+        "other_pattern": "a center for + noun",
+    }
+    definition = {
+        "sense": 0,
+        "english": "a place for a particular activity",
+        "other_english": "a place for a particular activity",
+        "explanation": "用于某种活动的场所",
+        "grammar": 0,
+    }
+
+    async def complete(_settings, _instruction, context, **_kwargs):
+        if "grammar_sub_pos" in context:
+            assert context["regional_base_spellings"] == [
+                {"pos": "noun", "en-GB": "centre", "en-US": "center"}
+            ]
+            return {"items": [grammar]}, {}
+        if "grammar" not in context:
+            return {
+                "items": [
+                    {
+                        "pos": "noun",
+                        "forms": [
+                            {
+                                "form_type": "base",
+                                "is_regular": True,
+                                "uk": {"spelling": "centre", "dict_phonetic": "sentə"},
+                                "us": {"spelling": "center", "dict_phonetic": "sentər"},
+                            }
+                        ],
+                    }
+                ]
+            }, {}
+        assert context["grammar"] == [{"index": 0, **grammar}]
+        return {"items": [definition]}, {}
+
+    monkeypatch.setattr(runtime.gateway, "complete_entry_assistant", complete)
+    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(settings)),
+        base_url="http://agent.test",
+        headers=headers,
+    ) as client:
+        for _ in range(3):
+            response = await client.post(
+                "/v2/lexicon/entry-assistant/advance", json=body.model_dump(mode="json")
+            )
+            assert response.status_code == 200, response.text
+    final = response.json()
+    assert final["done"] is True
+    assert final["proposals"]["grammar"] == [grammar]
+    assert final["proposals"]["definitions"] == [definition]
+
+
+@pytest.mark.parametrize(
+    ("assistant", "extra_example", "state", "error"),
+    [
+        (True, False, "completed", ""),
+        (True, True, "completed", ""),
+        (False, False, "failed", "missing_examples"),
+    ],
+    ids=["nothing-to-translate", "new-example-needs-translation", "legacy-board"],
+)
+async def test_entry_assistant_translation_after_example_generation(
+    store, settings, monkeypatch, assistant, extra_example, state, error
+):
+    settings = settings.model_copy(
+        update={
+            "supervisor_enabled": True,
+            "deepseek_api_key": SecretStr("legacy-fixture"),
+            "entry_assistant_model": "deepseek-v4.1-flash-free",
+        }
+    )
+    body = request(["examples", "translations"])
+    body.scope.senses = [SenseContext(pos="noun", gloss="次日")]
+    # Rust sends only existing examples that lack a translation in this medium.
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    calls = []
+
+    async def complete(_settings, _instruction, context, **_kwargs):
+        calls.append(context["examples"])
+        if context["examples"]:
+            return {"items": [{"example": 0, "text": "明天见。"}]}, {}
+        return {
+            "items": [{"sense": 0, "text": "See you tomorrow.", "level": "A1"}]
+            if extra_example
+            else []
+        }, {}
+
+    monkeypatch.setattr(runtime.gateway, "complete_entry_assistant", complete)
+    monkeypatch.setattr(runtime.gateway, "complete", complete)
+    path = "/v2/lexicon/entry-assistant/advance" if assistant else "/v2/lexicon/advance"
+    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(settings)),
+        base_url="http://agent.test",
+        headers=headers,
+    ) as client:
+        for _ in range(2):
+            response = await client.post(path, json=body.model_dump(mode="json"))
+            assert response.status_code == 200, response.text
+        final = response.json()
+        assert final["done"] is True
+        assert final["steps"] == [
+            {"section": "examples", "state": "completed", "error": ""},
+            {"section": "translations", "state": state, "error": error},
+        ]
+        replay = await client.post(path, json=body.model_dump(mode="json"))
+        assert replay.json() == final
+    if extra_example:
+        assert final["proposals"]["translations"] == [{"example": 0, "text": "明天见。"}]
+        assert calls == [[], ["See you tomorrow."]]
+    else:
+        assert final["proposals"]["examples"] == final["proposals"]["translations"] == []
+        assert calls == [[]]
+
+
+@pytest.mark.parametrize(
+    ("failure", "recovers", "expected_example_calls"),
+    [
+        ("model_response_empty", True, 2),
+        ("model_response_empty", False, 2),
+        ("opencode_unavailable", False, 1),
+    ],
+    ids=["retry-only-empty-board", "empty-retry-exhausted", "do-not-retry-transport-error"],
+)
+async def test_entry_assistant_retries_empty_board_without_rerunning_success(
+    store, settings, monkeypatch, failure, recovers, expected_example_calls
+):
+    settings = settings.model_copy(
+        update={"supervisor_enabled": True, "entry_assistant_model": "deepseek-v4.1-flash-free"}
+    )
+    body = request(["senses", "examples", "translations"])
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    calls = []
+    sense = {"pos": "noun", "gloss": "次日", "level": "A1"}
+    example = {"sense": 0, "text": "See you tomorrow.", "level": "A1"}
+
+    async def infer(_settings, _scope, section, view, **_kwargs):
+        calls.append(section)
+        if section == "senses":
+            return {"items": [sense]}, {}
+        if section == "examples":
+            assert [row.model_dump() for row in view.proposals.senses] == [sense]
+            if calls.count(section) == 1 or not recovers:
+                raise TaskError(failure)
+            return {"items": [example]}, {}
+        assert section == "translations"
+        assert [row.model_dump() for row in view.proposals.examples] == [example]
+        return {"items": [{"example": 0, "text": "明天见。"}]}, {}
+
+    monkeypatch.setattr(runtime, "infer", infer)
+    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+
+    async def advance():
+        # A fresh API instance reads the retry state and candidates from PostgreSQL.
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(create_app(settings)),
+            base_url="http://agent.test",
+            headers=headers,
+        ) as client:
+            response = await client.post(
+                "/v2/lexicon/entry-assistant/advance", json=body.model_dump(mode="json")
+            )
+            assert response.status_code == 200, response.text
+            return response.json()
+
+    await advance()
+    after_empty = await advance()
+    assert after_empty["proposals"]["senses"] == [sense]
+    assert after_empty["steps"][1]["state"] == (
+        "pending" if failure == "model_response_empty" else "failed"
+    )
+    assert not after_empty["done"]
+    for _ in range(expected_example_calls):
+        final = await advance()
+    assert final["done"] and final["proposals"]["senses"] == [sense]
+    assert [row["state"] for row in final["steps"]] == [
+        "completed",
+        "completed" if recovers else "failed",
+        "completed",
+    ]
+    assert final["proposals"]["translations"] == (
+        [{"example": 0, "text": "明天见。"}] if recovers else []
+    )
+    assert await advance() == final
+    assert calls == [
+        "senses",
+        *(["examples"] * expected_example_calls),
+        *(["translations"] if recovers else []),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("board", "offers_low", "expected_variants"),
+    [
+        ("equivalents", True, ["default", "default", "low"]),
+        ("relations", True, ["default", "default", "low"]),
+        ("relations", False, ["default", "default"]),
+        ("grammar", True, ["default", "default", "default"]),
+    ],
+    ids=["equivalents-low", "relations-low", "missing-low-fails-closed", "other-board-default"],
+)
+async def test_entry_assistant_binds_low_only_when_retrying_selected_empty_board(
+    store, settings, monkeypatch, board, offers_low, expected_variants
+):
+    settings = settings.model_copy(
+        update={"supervisor_enabled": True, "entry_assistant_model": "deepseek-v4.1-flash-free"}
+    )
+    body = request(["senses", board])
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    sense = {"pos": "noun", "gloss": "次日", "level": "A1"}
+    variants = []
+    prompts = []
+    removed = []
+
+    def native(req):
+        if req.method == "GET" and req.url.path == "/api/model":
+            return httpx.Response(
+                200,
+                json={
+                    "data": [
+                        {
+                            "providerID": "opencode",
+                            "id": "deepseek-v4.1-flash-free",
+                            "enabled": True,
+                            "capabilities": {"output": ["text"]},
+                            "variants": [{"id": "low"}] if offers_low else [],
+                        }
+                    ]
+                },
+            )
+        if req.method == "GET" and req.url.path == "/api/info":
+            return httpx.Response(200, json={"version": "2.1.4"})
+        if req.method == "GET" and req.url.path == "/api/plugin":
+            return httpx.Response(
+                200, json={"data": [{"id": opencode.BUDGET_PLUGIN, "state": {"status": "active"}}]}
+            )
+        if req.method == "POST" and req.url.path == "/api/session":
+            payload = json.loads(req.content)
+            assert payload["model"]["providerID"] == "opencode"
+            assert payload["model"]["id"] == "deepseek-v4.1-flash-free"
+            assert payload["metadata"]["tszAgent"]["maxOutputTokens"] == 2400
+            variants.append(payload["model"]["variant"])
+            return httpx.Response(200, json={"data": {**payload, "id": f"ses_test{len(variants)}"}})
+        if req.method == "POST" and req.url.path.endswith("/generate"):
+            prompts.append(json.loads(req.content)["prompt"])
+            text = {1: json.dumps({"items": [sense]}), 2: "", 3: '{"items":[]}'}[len(prompts)]
+            return httpx.Response(200, json={"data": {"text": text}})
+        if req.method == "DELETE":
+            removed.append(req.url.path.rsplit("/", 1)[1])
+            return httpx.Response(204)
+        pytest.fail(f"unexpected OpenCode request: {req.method} {req.url.path}")
+
+    monkeypatch.setattr(
+        opencode,
+        "client",
+        lambda _: httpx.AsyncClient(
+            transport=httpx.MockTransport(native), base_url="http://127.0.0.1"
+        ),
+    )
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(settings)),
+        base_url="http://agent.test",
+        headers={"Authorization": "Bearer " + settings.api_token.get_secret_value()},
+    ) as client:
+        for _ in range(3):
+            response = await client.post(
+                "/v2/lexicon/entry-assistant/advance", json=body.model_dump(mode="json")
+            )
+            assert response.status_code == 200, response.text
+        result = response.json()
+    assert result["done"]
+    assert result["proposals"]["senses"] == [sense]
+    assert result["steps"][1]["state"] == ("completed" if offers_low else "failed")
+    assert variants == expected_variants
+    assert len(removed) == len(prompts) == len(variants)
+    if offers_low:
+        assert prompts[1] == prompts[2]
+    async with store.sessions() as db:
+        record = await db.get(SupervisorRun, body.scope.run_id)
+        assert record.receipts[board]["retry_reason"] == "model_response_empty"
+        assert record.receipts[board]["model_variant"] == (
+            "default" if board == "grammar" else "low"
+        )
+        if not offers_low:
+            assert record.receipts[board]["failure_code"] == "opencode_variant_unavailable"
+
+
+async def test_entry_assistant_model_path_is_disabled_by_default(settings):
+    settings = settings.model_copy(
+        update={"supervisor_enabled": True, "deepseek_api_key": SecretStr("legacy-fixture")}
+    )
+    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(settings)),
+        base_url="http://agent.test",
+        headers=headers,
+    ) as client:
+        blocked = await client.post(
+            "/v2/lexicon/entry-assistant/advance", json=request(["grammar"]).model_dump(mode="json")
+        )
+        assert blocked.status_code == 503
+        assert blocked.json()["code"] == "entry_assistant_model_unavailable"
 
 
 @pytest.mark.parametrize(
