@@ -3,7 +3,7 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Header, Query, Request
+from fastapi import APIRouter, Header, Query, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
 
 from tsz_agent import form_candidates, lexicon_assistant
@@ -17,6 +17,7 @@ from tsz_agent.chatgpt_login import (
     ChatGPTSetup,
 )
 from tsz_agent.config import Settings
+from tsz_agent.models.deepseek_balance import BalanceUnavailable, DeepSeekBalance, read_balance
 from tsz_agent.models.probes import ModelProbeReport, ProbeService
 from tsz_agent.schemas import (
     CreateRun,
@@ -39,6 +40,15 @@ def build_router(
     settings: Settings, store: Store, probes: ProbeService, chatgpt: ChatGPTLoginService
 ) -> APIRouter:
     router = APIRouter()
+
+    @router.get("/v1/deepseek/balance")
+    async def deepseek_balance(response: Response) -> DeepSeekBalance:
+        try:
+            balance = await read_balance(settings)
+        except BalanceUnavailable:
+            raise Problem(503, "deepseek_balance_unavailable") from None
+        response.headers["Cache-Control"] = "no-store"
+        return balance
 
     @router.get("/v1/lexicon-assistant/capability")
     async def assistant_capability(request: Request) -> dict[str, object]:
