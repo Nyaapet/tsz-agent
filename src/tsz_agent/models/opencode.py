@@ -118,6 +118,8 @@ async def generate_text(
     prompt: str,
     *,
     max_output_tokens: int | None = None,
+    verify_response_model: bool = False,
+    variant: Literal["default", "low"] = "default",
 ) -> str:
     # The no-execution guarantee is verified against this native session.generate implementation.
     info = await request(http, "GET", "/api/info", unwrap=False)
@@ -138,7 +140,7 @@ async def generate_text(
     if type(max_output_tokens) is not int or not 1 <= max_output_tokens <= limit:
         raise TaskError("model_budget_exceeded")
     metadata = {"tszAgent": {"protocol": SESSION_PROTOCOL, "maxOutputTokens": max_output_tokens}}
-    model = {"providerID": selection.provider_id, "id": selection.model_id, "variant": "default"}
+    model = {"providerID": selection.provider_id, "id": selection.model_id, "variant": variant}
 
     async def create() -> Any:
         async with asyncio.timeout(5):
@@ -178,6 +180,14 @@ async def generate_text(
         )
         if not isinstance(value, dict) or not isinstance(value.get("text"), str):
             raise TaskError("model_output_invalid")
+        if verify_response_model and "model" in value:
+            reported = value["model"]
+            if (
+                not isinstance(reported, dict)
+                or any(reported.get(key) != model[key] for key in ("providerID", "id"))
+                or ("variant" in reported and reported["variant"] != variant)
+            ):
+                raise TaskError("opencode_model_mismatch")
         if not value["text"].strip():
             raise TaskError("model_response_empty")
         failed = False
@@ -206,18 +216,41 @@ class OpenCodeModel:
         self.selection, self.budget = selection, budget
 
     @staticmethod
-    async def validate_selection(settings: Settings, selection: ModelSelection) -> None:
+    async def validate_selection(
+        settings: Settings,
+        selection: ModelSelection,
+        *,
+        variant: Literal["default", "low"] = "default",
+    ) -> None:
         async with client(settings) as http:
             models = await request(http, "GET", "/api/model")
-        if not isinstance(models, list) or not any(
-            isinstance(m, dict)
-            and m.get("providerID") == selection.provider_id
-            and m.get("id") == selection.model_id
-            and m.get("enabled") is True
-            and "text" in m.get("capabilities", {}).get("output", [])
-            for m in models
-        ):
+
+        def supports_text(model: Any) -> bool:
+            if not isinstance(model, dict):
+                return False
+            capabilities = model.get("capabilities")
+            output = capabilities.get("output") if isinstance(capabilities, dict) else None
+            return (
+                model.get("providerID") == selection.provider_id
+                and model.get("id") == selection.model_id
+                and model.get("enabled") is True
+                and isinstance(output, list)
+                and "text" in output
+            )
+
+        model = (
+            next((item for item in models if supports_text(item)), None)
+            if isinstance(models, list)
+            else None
+        )
+        if model is None:
             raise TaskError("model_unavailable")
+        variants = model.get("variants")
+        if variant != "default" and not (
+            isinstance(variants, list)
+            and any(isinstance(item, dict) and item.get("id") == variant for item in variants)
+        ):
+            raise TaskError("opencode_variant_unavailable")
 
     def usage(self) -> Usage:
         return self.budget.usage()

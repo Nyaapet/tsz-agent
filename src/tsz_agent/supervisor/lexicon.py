@@ -131,11 +131,14 @@ class Grammar(Strict):
     pos: Name
     pattern: Text
     sub_pos: Name | None = Field(default=None, exclude_if=lambda code: code is None)
+    other_pattern: Text | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class Definition(BySense):
     english: Text
     explanation: Text
+    other_english: Text | None = Field(default=None, exclude_if=lambda value: value is None)
+    grammar: Index | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class EquivalentSuggestion(Strict):
@@ -572,6 +575,8 @@ def validate_rows(
     scope: Scope,
     result: Proposals,
     sources: Sequence[Material] = (),
+    *,
+    entry_assistant: bool = False,
 ) -> list[dict[str, object]]:
     rows = AGENTS[section].parse(raw)
     senses = sense_list(scope, result)
@@ -618,13 +623,30 @@ def validate_rows(
                 and ambiguous_positions[sense.pos] > 1
             ):
                 continue
-            if " ".join(scope.headword.casefold().split()) == "put up with" and (
+            put_up_with = " ".join(scope.headword.casefold().split()) == "put up with"
+            if put_up_with and (
                 PUT_UP_WITH_ADDED_CONDITION_EN.search(row.english)
                 or PUT_UP_WITH_ADDED_CONDITION_ZH.search(
                     SIMPLIFIED_TRANSLATION.convert(row.explanation)
                 )
             ):
                 continue
+            if not entry_assistant or (
+                row.other_english is not None
+                and (
+                    " ".join(row.other_english.casefold().split()) in examples
+                    or (put_up_with and PUT_UP_WITH_ADDED_CONDITION_EN.search(row.other_english))
+                )
+            ):
+                row.other_english = None
+            if not entry_assistant or (
+                row.grammar is not None
+                and (
+                    row.grammar >= len(result.grammar)
+                    or result.grammar[row.grammar].pos != sense.pos
+                )
+            ):
+                row.grammar = None
         if isinstance(row, Equivalent):
             if scope.medium == "zh-Hans":
                 row.word = SIMPLIFIED_TRANSLATION.convert(row.word)
@@ -643,6 +665,8 @@ def validate_rows(
             raise ValueError("unknown_pos")
         if isinstance(row, Grammar):
             retain_grammar_sub_pos(row, scope)
+            if not entry_assistant:
+                row.other_pattern = None
         if isinstance(row, CandidatePos):
             allowed = set(scope.catalog[row.pos])
             base_forms = [form for form in row.forms if form.form_type == "base"]
