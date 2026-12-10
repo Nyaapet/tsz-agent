@@ -23,6 +23,22 @@ from tsz_agent.schemas import Proposal, SemanticReview, StrictModel, Usage
 
 PROMPT_VERSION = "mcq_zh_en_v5"
 
+_MODEL_ERRORS = (UsageLimitExceeded, ModelHTTPError, UnexpectedModelBehavior, ModelConnectionError)
+
+
+def _model_task_error(
+    exc: UsageLimitExceeded | ModelHTTPError | UnexpectedModelBehavior | ModelConnectionError,
+) -> TaskError:
+    if isinstance(exc, UsageLimitExceeded):
+        return TaskError("model_budget_exceeded")
+    if isinstance(exc, ModelHTTPError):
+        return TaskError(
+            "model_unavailable", retryable=exc.status_code == 429 or exc.status_code >= 500
+        )
+    if isinstance(exc, UnexpectedModelBehavior):
+        return TaskError("model_output_invalid")
+    return TaskError("model_unavailable", retryable=True)
+
 
 class GenerationOutput(StrictModel):
     proposal: Proposal
@@ -101,16 +117,8 @@ class DeepSeekModel:
                 self.prompt(model_input), usage=self.meter, usage_limits=self.limits
             )
             return restore_references(response.output.proposal, references)
-        except UsageLimitExceeded as exc:
-            raise TaskError("model_budget_exceeded") from exc
-        except ModelHTTPError as exc:
-            raise TaskError(
-                "model_unavailable", retryable=exc.status_code == 429 or exc.status_code >= 500
-            ) from exc
-        except UnexpectedModelBehavior as exc:
-            raise TaskError("model_output_invalid") from exc
-        except ModelConnectionError as exc:
-            raise TaskError("model_unavailable", retryable=True) from exc
+        except _MODEL_ERRORS as exc:
+            raise _model_task_error(exc) from exc
 
     async def review(self, data: dict[str, Any]) -> SemanticReview:
         instructions = (
@@ -128,16 +136,8 @@ class DeepSeekModel:
                 self.prompt(review_input(data)), usage=self.meter, usage_limits=self.limits
             )
             return response.output
-        except UsageLimitExceeded as exc:
-            raise TaskError("model_budget_exceeded") from exc
-        except ModelHTTPError as exc:
-            raise TaskError(
-                "model_unavailable", retryable=exc.status_code == 429 or exc.status_code >= 500
-            ) from exc
-        except UnexpectedModelBehavior as exc:
-            raise TaskError("model_output_invalid") from exc
-        except ModelConnectionError as exc:
-            raise TaskError("model_unavailable", retryable=True) from exc
+        except _MODEL_ERRORS as exc:
+            raise _model_task_error(exc) from exc
 
     async def close(self) -> None:
         await self.provider.client.close()
