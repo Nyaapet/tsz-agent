@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run on tshb-test with probe.py and a staged archive or a locally pulled OCI image.
+# Run on tshb-test with the verified image archive and probe.py staged beside this script.
 set -euo pipefail
 umask 077
 
@@ -16,7 +16,7 @@ sha=$4
 run_id=$5
 run_number=$6
 attempt=$7
-image_source=$8
+archive_digest=$8
 compose_files=${9:--}
 stage="$(cd "$(dirname "$0")" && pwd -P)"
 archive="$stage/image.tar.gz"
@@ -26,19 +26,11 @@ probe="$stage/probe.py"
   || fail "invalid deployment directory"
 [[ "$project" =~ ^[a-z0-9][a-z0-9_-]*$ && "$database" =~ ^[a-zA-Z0-9_]+$ ]] \
   || fail "invalid Compose project or database name"
-[[ "$sha" =~ ^[0-9a-f]{40}$ ]] || fail "invalid CI commit"
-archive_digest=""
-if [[ "$image_source" =~ ^[0-9a-f]{64}$ ]]; then
-  archive_digest=$image_source
-  image_ref="tsz-agent:sha-$sha"
-elif [[ "$image_source" =~ ^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$ ]]; then
-  image_ref=$image_source
-else
-  fail "invalid image identity"
-fi
+[[ "$sha" =~ ^[0-9a-f]{40}$ && "$archive_digest" =~ ^[0-9a-f]{64}$ ]] \
+  || fail "invalid image identity"
 [[ "$run_id" =~ ^[1-9][0-9]*$ && "$run_number" =~ ^[1-9][0-9]*$ && "$attempt" =~ ^[1-9][0-9]*$ ]] \
   || fail "invalid CI run identity"
-[[ -f "$root/.env" && -f "$probe" ]] || fail "missing deployment or staged files"
+[[ -f "$root/.env" && -f "$probe" && -f "$archive" ]] || fail "missing deployment or staged files"
 if [[ "$compose_files" == "-" ]]; then
   compose_files="$root/deploy/compose.yaml"
 fi
@@ -66,24 +58,20 @@ if [[ -f "$receipt" ]]; then
     || fail "a newer candidate already reached this host"
 fi
 
-if [[ -n "$archive_digest" ]]; then
-  [[ -f "$archive" ]] || fail "missing staged archive"
-  [[ "$(sha256sum "$archive" | cut -d ' ' -f1)" == "$archive_digest" ]] \
-    || fail "image archive checksum mismatch"
-  docker load --input "$archive" > /dev/null 2>&1 || fail "unable to load image"
-fi
-image=$image_ref
-identity=$(docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image") \
-  || fail "candidate image is not available locally"
+[[ "$(sha256sum "$archive" | cut -d ' ' -f1)" == "$archive_digest" ]] \
+  || fail "image archive checksum mismatch"
+docker load --input "$archive" > /dev/null 2>&1 || fail "unable to load image"
+image="tsz-agent:sha-$sha"
+identity=$(docker image inspect --format '{{.Id}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
 [[ "$identity" =~ ^(sha256:[0-9a-f]{64})[[:space:]]([0-9a-f]{40})$ && "${BASH_REMATCH[2]}" == "$sha" ]] \
-  || fail "candidate image does not match this CI commit"
+  || fail "loaded image does not match this CI commit"
 image_id=${BASH_REMATCH[1]}
 
 compose() {
   TSZ_AGENT_IMAGE="$image" docker compose "${compose_args[@]}" "$@"
 }
 candidate() {
-  compose run --rm --no-deps --pull never -T --workdir /app api python - "$@" < "$probe"
+  compose run --rm --no-deps -T --workdir /app api python - "$@" < "$probe"
 }
 
 compose config --quiet > /dev/null 2>&1 || fail "invalid Agent Compose configuration"
@@ -94,8 +82,8 @@ head=${BASH_REMATCH[2]}
 write_state() {
   local next=$1 temp
   temp=$(mktemp "$root/.agent-cd/state.XXXXXXXX")
-  printf 'status=%s\nsha=%s\nimage_id=%s\nimage_ref=%s\narchive_sha256=%s\nrun_id=%s\nrun_number=%s\nattempt=%s\nfrom_revision=%s\nto_revision=%s\n' \
-    "$next" "$sha" "$image_id" "$image_ref" "$archive_digest" "$run_id" "$run_number" "$attempt" "$current" "$head" > "$temp"
+  printf 'status=%s\nsha=%s\nimage_id=%s\narchive_sha256=%s\nrun_id=%s\nrun_number=%s\nattempt=%s\nfrom_revision=%s\nto_revision=%s\n' \
+    "$next" "$sha" "$image_id" "$archive_digest" "$run_id" "$run_number" "$attempt" "$current" "$head" > "$temp"
   mv "$temp" "$receipt"
   printf 'Agent deployment: %s (%s)\n' "$next" "$sha"
 }
