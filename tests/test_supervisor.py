@@ -793,6 +793,55 @@ def test_definition_does_not_echo_provided_example():
     assert validate_rows("definitions", {"items": [valid]}, scope, Proposals()) == [valid]
 
 
+def test_definition_suggestions_are_optional_validated_and_scoped():
+    legacy = request(["definitions"]).scope
+    legacy.senses = [SenseContext(pos="noun", gloss="问候语")]
+    scoped = legacy.model_copy(update={"english_definition_suggestions": True})
+    text = {"sense": 0, "english": "a greeting", "explanation": "问候语"}
+    valid = {**text, "english_level": "A2", "english_style": "definition"}
+    assert validate_rows("definitions", {"items": [valid]}, scoped, Proposals()) == [valid]
+    assert validate_rows("definitions", {"items": [valid]}, legacy, Proposals()) == [text]
+    invalid = {**text, "english_level": "B3", "english_style": "example"}
+    assert validate_rows("definitions", {"items": [invalid]}, scoped, Proposals()) == [text]
+
+
+async def test_definition_recommendation_opt_in_changes_prompt_and_cache_scope(settings):
+    from starlette.requests import Request
+
+    from tsz_agent.api.supervisor import with_definition_suggestions
+
+    body = request(["definitions"])
+    body.scope.senses = [SenseContext(pos="noun", gloss="问候语")]
+    legacy = with_definition_suggestions(Request({"type": "http", "headers": []}), body)
+    opted_in = with_definition_suggestions(
+        Request({"type": "http", "headers": [(b"x-tsz-next-definition-suggestions", b"v1")]}),
+        body,
+    )
+    assert not legacy.scope.english_definition_suggestions
+    assert opted_in.scope.english_definition_suggestions
+    legacy_key = candidates.candidate_context(settings, legacy, mode="shared")
+    scoped_key = candidates.candidate_context(settings, opted_in, mode="shared")
+    assert legacy_key and scoped_key and legacy_key[0] != scoped_key[0]
+
+    scope = opted_in.scope
+    view = View(
+        run_id=scope.run_id,
+        base_revision=scope.base_revision,
+        snapshot_id=scope.snapshot_id,
+        done=False,
+        steps=[],
+        proposals=Proposals(),
+        sources=[],
+    )
+
+    async def complete(_settings, instruction, _context):
+        assert "english_level" in instruction and "不沿用词义等级" in instruction
+        assert "english_style" in instruction and "sentence" in instruction
+        return {"items": []}, {}
+
+    await runtime.infer(settings, scope, "definitions", view, complete=complete)
+
+
 @pytest.mark.parametrize(
     "english,expected",
     [

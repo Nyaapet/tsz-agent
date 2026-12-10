@@ -768,6 +768,40 @@
             "title": "English",
             "type": "string"
           },
+          "english_level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "A1",
+                  "A2",
+                  "B1",
+                  "B2",
+                  "C1",
+                  "C2"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "English Level"
+          },
+          "english_style": {
+            "anyOf": [
+              {
+                "enum": [
+                  "definition",
+                  "sentence"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "English Style"
+          },
           "explanation": {
             "maxLength": 500,
             "minLength": 1,
@@ -3406,6 +3440,11 @@
             },
             "title": "Catalog",
             "type": "object"
+          },
+          "english_definition_suggestions": {
+            "default": false,
+            "title": "English Definition Suggestions",
+            "type": "boolean"
           },
           "entry_id": {
             "format": "uuid",

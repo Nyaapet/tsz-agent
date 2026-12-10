@@ -90,6 +90,9 @@ class Scope(Strict):
     equivalent_catalog: EquivalentCatalog | None = Field(
         default=None, exclude_if=lambda catalog: catalog is None
     )
+    english_definition_suggestions: bool = Field(
+        default=False, exclude_if=lambda enabled: not enabled
+    )
     snapshot_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 
 
@@ -139,6 +142,20 @@ class Definition(BySense):
     explanation: Text
     other_english: Text | None = Field(default=None, exclude_if=lambda value: value is None)
     grammar: Index | None = Field(default=None, exclude_if=lambda value: value is None)
+    english_level: Level | None = Field(default=None, exclude_if=lambda value: value is None)
+    english_style: Literal["definition", "sentence"] | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
+
+    @field_validator("english_level", mode="before")
+    @classmethod
+    def valid_english_level(cls, value: object) -> object:
+        return value if value in ("A1", "A2", "B1", "B2", "C1", "C2") else None
+
+    @field_validator("english_style", mode="before")
+    @classmethod
+    def valid_english_style(cls, value: object) -> object:
+        return value if value in ("definition", "sentence") else None
 
 
 class EquivalentSuggestion(Strict):
@@ -647,6 +664,9 @@ def validate_rows(
                 )
             ):
                 row.grammar = None
+            if not scope.english_definition_suggestions:
+                row.english_level = None
+                row.english_style = None
         if isinstance(row, Equivalent):
             if scope.medium == "zh-Hans":
                 row.word = SIMPLIFIED_TRANSLATION.convert(row.word)
