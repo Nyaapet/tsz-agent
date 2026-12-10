@@ -33,6 +33,7 @@ jobs:
       CI_RUN_ID: ${{ github.event.workflow_run.id }}
       CI_RUN_NUMBER: ${{ github.event.workflow_run.run_number }}
       CI_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+      IMAGE_TRANSPORT: ${{ vars.TSZ_AGENT_TSHB_TEST_IMAGE_TRANSPORT || 'archive' }}
     steps:
       - name: Check current main
         id: main
@@ -62,15 +63,54 @@ jobs:
             result=$?
             test "$result" = 3 || exit "$result"
           fi
-      - name: Build and verify the Agent image
+      - name: Check image transport
         if: steps.candidate.outputs.current == 'true'
         run: |
-          docker build --platform linux/amd64 --provenance=false \
-            --label "org.opencontainers.image.revision=$CI_SHA" \
-            --tag "tsz-agent:sha-$CI_SHA" .
-          bash deploy/smoke-image.sh "tsz-agent:sha-$CI_SHA"
-      - name: Prepare the verified image archive
+          case "$IMAGE_TRANSPORT" in
+            archive|registry) ;;
+            *) echo 'TSZ_AGENT_TSHB_TEST_IMAGE_TRANSPORT must be archive or registry' >&2; exit 1 ;;
+          esac
+      - name: Enable the containerd image store for registry delivery
+        if: steps.candidate.outputs.current == 'true' && env.IMAGE_TRANSPORT == 'registry'
+        uses: docker/setup-docker-action@3f1ab1ab0e29231562e4db4ca600c1a49653bac6 # v5.7.0
+        with:
+          daemon-config: '{"features":{"containerd-snapshotter":true}}'
+          set-host: true
+      - name: Set up Docker Buildx
         if: steps.candidate.outputs.current == 'true'
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build the Agent image
+        if: steps.candidate.outputs.current == 'true'
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          platforms: linux/amd64
+          provenance: false
+          load: true
+          tags: tsz-agent:sha-${{ env.CI_SHA }}
+          labels: org.opencontainers.image.revision=${{ env.CI_SHA }}
+          cache-from: type=gha,scope=agent-release-amd64
+          cache-to: type=gha,scope=agent-release-amd64,mode=max,ignore-error=true
+      - name: Verify the Agent image
+        if: steps.candidate.outputs.current == 'true'
+        run: bash deploy/smoke-image.sh "tsz-agent:sha-$CI_SHA"
+      - name: Push the verified image to the registry
+        if: steps.candidate.outputs.current == 'true' && env.IMAGE_TRANSPORT == 'registry'
+        id: registry
+        env:
+          REGISTRY_PUSH_REPOSITORY: ${{ vars.TSZ_AGENT_TSHB_TEST_REGISTRY_PUSH_REPOSITORY }}
+          REGISTRY_PULL_REPOSITORY: ${{ vars.TSZ_AGENT_TSHB_TEST_REGISTRY_PULL_REPOSITORY }}
+          REGISTRY_USERNAME: ${{ secrets.TSHB_TEST_REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.TSHB_TEST_REGISTRY_PASSWORD }}
+        run: |
+          if bash deploy/check-ci.sh "$CI_SHA" "$CI_RUN_ID" "$CI_RUN_NUMBER" "$CI_ATTEMPT"; then
+            bash deploy/push-image.sh
+          else
+            result=$?
+            test "$result" = 3 || exit "$result"
+          fi
+      - name: Prepare the verified image archive
+        if: steps.candidate.outputs.current == 'true' && env.IMAGE_TRANSPORT == 'archive'
         id: archive
         run: |
           set -euo pipefail
@@ -79,7 +119,7 @@ jobs:
           printf 'bytes=%s\n' "$(stat -c %s "$archive")" >> "$GITHUB_OUTPUT"
           printf 'sha256=%s\n' "$(sha256sum "$archive" | cut -d ' ' -f1)" >> "$GITHUB_OUTPUT"
       - name: Upload the verified image archive
-        if: steps.candidate.outputs.current == 'true'
+        if: steps.candidate.outputs.current == 'true' && env.IMAGE_TRANSPORT == 'archive'
         id: artifact
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
@@ -89,8 +129,9 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Deploy the verified image
-        if: steps.candidate.outputs.current == 'true'
+        if: steps.candidate.outputs.current == 'true' && (env.IMAGE_TRANSPORT == 'archive' || steps.registry.outputs.image_ref != '')
         env:
+          IMAGE_REGISTRY_REF: ${{ steps.registry.outputs.image_ref }}
           IMAGE_ARTIFACT_ID: ${{ steps.artifact.outputs.artifact-id }}
           IMAGE_ARCHIVE_BYTES: ${{ steps.archive.outputs.bytes }}
           IMAGE_ARCHIVE_SHA256: ${{ steps.archive.outputs.sha256 }}
