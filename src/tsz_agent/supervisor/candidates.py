@@ -96,8 +96,8 @@ def candidate_context(
         "output_limit": gateway.OUTPUT_LIMIT,
         "section_rules": digest(
             {
-                "task": AGENTS[section].task,
-                "schema": AGENTS[section].row.model_json_schema(),
+                "task": AGENTS[section].task_for(scope),
+                "schema": AGENTS[section].schema_for(scope),
                 "limit": AGENTS[section].limit,
             }
         ),

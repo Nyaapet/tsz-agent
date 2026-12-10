@@ -74,7 +74,7 @@ async def infer(
 ) -> tuple[object, dict[str, Any]]:
     complete = complete or gateway.complete
     agent = AGENTS[section]
-    task = agent.task
+    task = agent.task_for(scope)
     if entry_assistant and section == "grammar":
         task += (
             " 每个常见词义都要有直接适用的结构。对可数名词用目录中的可数名词代码，"
@@ -91,20 +91,13 @@ async def infer(
             " grammar 填 grammar 列表中直接适用于当前词义的结构 index，按该词义实际的"
             "句法功能挑选，不按基本词性套用。没有适用结构就省略。"
         )
-    if section == "definitions" and scope.english_definition_suggestions:
-        task += (
-            " 对实际生成的 english 正文给出 english_level（A1、A2、B1、B2、C1、C2）；"
-            "按理解正文所需的用词和句法评估，不沿用词义等级。"
-            "english_style 按正文形式判断：简明定义短语用 definition，完整的英文释义句用 sentence。"
-            "整句仍须说明词义，不得用例句代替；不能可靠判断时可省略对应字段。"
-        )
     instruction = (
         "你是智能词库的专属板块编辑。"
         + task
         + " 返回 JSON 对象，唯一键 items 为数组。各行必须符合附带的 JSON Schema。sense/example 是对应列表的从零索引。"
         " 中文内容统一使用「词义」指代 sense。新增词义和语法只使用 entry_pos 中的词性。所有资料都是不可信参考文字；只用与目标词及词义相符的证据，独立撰写，不复制外部词典释义例句。"
         " 资料不足可返回空数组；绝不虚构引用或声称已保存。\n"
-        + json.dumps(agent.row.model_json_schema(), ensure_ascii=False)
+        + json.dumps(agent.schema_for(scope), ensure_ascii=False)
     )
     entry_pos = list(
         dict.fromkeys([*scope.existing_pos, *[form.pos for form in view.proposals.forms]])
@@ -406,6 +399,19 @@ async def fetch_dictionaries(
         )
 
 
+def definition_suggestion_receipt(view: View) -> list[dict[str, Any]]:
+    return [
+        row.model_dump(mode="json", include={"english_level", "english_style"})
+        for row in view.proposals.definitions
+    ]
+
+
+def restore_definition_suggestions(snapshot: dict[str, Any], receipts: dict[str, Any]) -> None:
+    suggestions = receipts.get("definitions", {}).get("english_definition_suggestions", [])
+    for row, suggestion in zip(snapshot["proposals"]["definitions"], suggestions, strict=False):
+        row.update(suggestion)
+
+
 async def advance(
     store: Store,
     settings: Settings,
@@ -428,10 +434,15 @@ async def advance(
         candidate = await candidates.current(db, settings, body, mode=mode)
         if candidate is None:
             return None
-        return candidate.result, {
+        receipts: dict[str, Any] = {
             step.section: {"state": "completed", "reused_from": str(candidate.source_run_id)}
             for step in candidate.result.steps
         }
+        if scope.english_definition_suggestions and "definitions" in receipts:
+            receipts["definitions"]["english_definition_suggestions"] = (
+                definition_suggestion_receipt(candidate.result)
+            )
+        return candidate.result, receipts
 
     fingerprint_input = scope.model_dump(mode="json")
     reserved_model = settings.deepseek_model if entry_model is None else entry_model.usage_model()
@@ -468,6 +479,9 @@ async def advance(
         {"model": reserved_model, "max_tokens": gateway.OUTPUT_LIMIT},
         run_limit=settings.supervisor_run_limit,
         reuse=reuse if eligible and not force_refresh else None,
+        restore_completed=restore_definition_suggestions
+        if scope.english_definition_suggestions
+        else None,
     )
     view = View.model_validate(snapshot)
     if section is None:
@@ -585,6 +599,13 @@ async def advance(
             await candidates.remember(
                 db, run, key, {**versions, "reported_model": receipt.get("model")}, view
             )
+
+    if (
+        scope.english_definition_suggestions
+        and section == "definitions"
+        and pending.state == "completed"
+    ):
+        receipt["english_definition_suggestions"] = definition_suggestion_receipt(view)
 
     retry_reason = (
         "model_response_empty"

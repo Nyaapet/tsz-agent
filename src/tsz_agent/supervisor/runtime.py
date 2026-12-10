@@ -33,6 +33,9 @@ class Execution[K: str](BaseModel):
     done: bool
     steps: list[Step[K]]
 
+    def stored_view(self) -> dict[str, Any]:
+        return self.model_dump(mode="json")
+
 
 class SupervisorRun(Base):
     __tablename__ = "agent_supervisor_runs"
@@ -57,6 +60,7 @@ async def claim[K: str](
     run_limit: int,
     reuse: Callable[[AsyncSession], Awaitable[tuple[Execution[K], dict[str, Any]] | None]]
     | None = None,
+    restore_completed: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
 ) -> tuple[dict[str, Any], K | None, str | None]:
     async with store.sessions.begin() as db:
         # Serialize admission per editor, including concurrent first requests.
@@ -85,7 +89,7 @@ async def claim[K: str](
                 actor=actor,
                 fingerprint=fingerprint,
                 version=version,
-                view=view.model_dump(mode="json"),
+                view=view.stored_view(),
                 receipts=receipts,
                 deadline=None,
             )
@@ -101,12 +105,15 @@ async def claim[K: str](
         pending = next((s for s in view.steps if s.state == "pending"), None)
         if pending is None:
             view.done = True
-            run.view = view.model_dump(mode="json")
-            return view.model_dump(mode="json"), None, None
+            run.view = view.stored_view()
+            snapshot = view.model_dump(mode="json")
+            if restore_completed is not None:
+                restore_completed(snapshot, run.receipts)
+            return snapshot, None, None
         section = pending.section
         pending.state = "running"
         run.deadline = now + timedelta(seconds=60)
-        run.view = view.model_dump(mode="json")
+        run.view = view.stored_view()
         retry_reason = run.receipts.get(section, {}).get("retry_reason")
         run.receipts = {
             **run.receipts,
@@ -152,7 +159,7 @@ async def finish[K: str](
             pending.section: {**previous, **receipt, "state": pending.state},
         }
         view.done = all(s.state in {"completed", "failed"} for s in view.steps)
-        run.view = view.model_dump(mode="json")
+        run.view = view.stored_view()
         if (
             remember is not None
             and pending.state == "completed"

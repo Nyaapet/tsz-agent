@@ -4,7 +4,7 @@ import re
 from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, Self
 from unicodedata import category, normalize
 from uuid import UUID
 
@@ -13,6 +13,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StringConstraints,
     ValidationError,
     field_validator,
@@ -90,10 +91,18 @@ class Scope(Strict):
     equivalent_catalog: EquivalentCatalog | None = Field(
         default=None, exclude_if=lambda catalog: catalog is None
     )
-    english_definition_suggestions: bool = Field(
-        default=False, exclude_if=lambda enabled: not enabled
-    )
     snapshot_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+    # Response negotiation is not part of the immutable business run scope.
+    _english_definition_suggestions: bool = PrivateAttr(default=False)
+
+    @property
+    def english_definition_suggestions(self) -> bool:
+        return self._english_definition_suggestions
+
+    def with_definition_suggestions(self, enabled: bool) -> Self:
+        scope = self.model_copy()
+        scope._english_definition_suggestions = enabled
+        return scope
 
 
 class DictionaryLookup(Strict):
@@ -250,6 +259,23 @@ class SectionAgent:
     row: type[BaseModel]
     task: str
     limit: int = 24
+
+    def task_for(self, scope: Scope) -> str:
+        if self.row is not Definition or not scope.english_definition_suggestions:
+            return self.task
+        return self.task + (
+            " 对实际生成的 english 正文给出 english_level（A1、A2、B1、B2、C1、C2）；"
+            "按理解正文所需的用词和句法评估，不沿用词义等级。"
+            "english_style 按正文形式判断：简明定义短语用 definition，完整的英文释义句用 sentence。"
+            "整句仍须说明词义，不得用例句代替；不能可靠判断时可省略对应字段。"
+        )
+
+    def schema_for(self, scope: Scope) -> dict[str, Any]:
+        schema = self.row.model_json_schema()
+        if self.row is Definition and not scope.english_definition_suggestions:
+            schema["properties"].pop("english_level", None)
+            schema["properties"].pop("english_style", None)
+        return schema
 
     def parse(self, output: object) -> Sequence[BaseModel]:
         if not isinstance(output, dict) or set(output) != {"items"}:
@@ -738,3 +764,10 @@ class View(Execution[Section]):
     requires_human_review: Literal[True] = True
     proposals: Proposals
     sources: list[Material]
+
+    def stored_view(self) -> dict[str, Any]:
+        # Older workers must still be able to replay the same run after rollback.
+        return self.model_dump(
+            mode="json",
+            exclude={"proposals": {"definitions": {"__all__": {"english_level", "english_style"}}}},
+        )

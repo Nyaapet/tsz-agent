@@ -796,7 +796,7 @@ def test_definition_does_not_echo_provided_example():
 def test_definition_suggestions_are_optional_validated_and_scoped():
     legacy = request(["definitions"]).scope
     legacy.senses = [SenseContext(pos="noun", gloss="问候语")]
-    scoped = legacy.model_copy(update={"english_definition_suggestions": True})
+    scoped = legacy.with_definition_suggestions(True)
     text = {"sense": 0, "english": "a greeting", "explanation": "问候语"}
     valid = {**text, "english_level": "A2", "english_style": "definition"}
     assert validate_rows("definitions", {"items": [valid]}, scoped, Proposals()) == [valid]
@@ -806,22 +806,26 @@ def test_definition_suggestions_are_optional_validated_and_scoped():
 
 
 async def test_definition_recommendation_opt_in_changes_prompt_and_cache_scope(settings):
-    from starlette.requests import Request
-
     from tsz_agent.api.supervisor import with_definition_suggestions
+    from tsz_agent.storage import digest
+    from tsz_agent.supervisor.lexicon import AGENTS
 
     body = request(["definitions"])
     body.scope.senses = [SenseContext(pos="noun", gloss="问候语")]
-    legacy = with_definition_suggestions(Request({"type": "http", "headers": []}), body)
-    opted_in = with_definition_suggestions(
-        Request({"type": "http", "headers": [(b"x-tsz-next-definition-suggestions", b"v1")]}),
-        body,
-    )
+    legacy = with_definition_suggestions(None, body)
+    opted_in = with_definition_suggestions("v1", body)
     assert not legacy.scope.english_definition_suggestions
     assert opted_in.scope.english_definition_suggestions
+    assert legacy.scope.model_dump() == opted_in.scope.model_dump()
     legacy_key = candidates.candidate_context(settings, legacy, mode="shared")
     scoped_key = candidates.candidate_context(settings, opted_in, mode="shared")
     assert legacy_key and scoped_key and legacy_key[0] != scoped_key[0]
+    agent = AGENTS["definitions"]
+    legacy_schema = agent.row.model_json_schema()
+    del legacy_schema["properties"]["english_level"], legacy_schema["properties"]["english_style"]
+    assert legacy_key[1]["section_rules"] == digest(
+        {"task": agent.task, "schema": legacy_schema, "limit": agent.limit}
+    )
 
     scope = opted_in.scope
     view = View(
@@ -840,6 +844,49 @@ async def test_definition_recommendation_opt_in_changes_prompt_and_cache_scope(s
         return {"items": []}, {}
 
     await runtime.infer(settings, scope, "definitions", view, complete=complete)
+
+
+@pytest.mark.parametrize("first_enabled", [False, True])
+async def test_definition_replay_remains_compatible_when_header_changes(
+    store, settings, monkeypatch, first_enabled
+):
+    settings = settings.model_copy(
+        update={"supervisor_enabled": True, "deepseek_api_key": SecretStr("fixture")}
+    )
+    body = request(["definitions"])
+    body.scope.senses = [SenseContext(pos="noun", gloss="问候语")]
+    body.materials = [Material(source="有道", locator="", excerpt="", status="not_configured")]
+    calls = 0
+
+    async def infer(_settings, scope, _section, _view):
+        nonlocal calls
+        calls += 1
+        text = {"sense": 0, "english": "a greeting", "explanation": "问候语"}
+        if scope.english_definition_suggestions:
+            text.update(english_level="A2", english_style="definition")
+        return {"items": [text]}, {}
+
+    monkeypatch.setattr(runtime, "infer", infer)
+    auth = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(settings, store)), base_url="http://agent.test"
+    ) as client:
+        for enabled in (first_enabled, not first_enabled, first_enabled):
+            headers = {**auth, "x-tsz-next-definition-suggestions": "v1"} if enabled else auth
+            response = await client.post(
+                "/v2/lexicon/advance", headers=headers, json=body.model_dump(mode="json")
+            )
+            assert response.status_code == 200, response.text
+            row = response.json()["proposals"]["definitions"][0]
+            assert row["english"] == "a greeting"
+            assert row.get("english_level") == ("A2" if first_enabled and enabled else None)
+    assert calls == 1
+    async with store.sessions() as db:
+        run = await db.get(SupervisorRun, body.scope.run_id)
+        assert run is not None
+        assert run.view["proposals"]["definitions"] == [
+            {"sense": 0, "english": "a greeting", "explanation": "问候语"}
+        ]
 
 
 @pytest.mark.parametrize(
