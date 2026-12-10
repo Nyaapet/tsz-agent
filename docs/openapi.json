@@ -3441,11 +3441,6 @@
             "title": "Catalog",
             "type": "object"
           },
-          "english_definition_suggestions": {
-            "default": false,
-            "title": "English Definition Suggestions",
-            "type": "boolean"
-          },
           "entry_id": {
             "format": "uuid",
             "title": "Entry Id",
@@ -11736,6 +11731,26 @@
     "/v2/lexicon/advance": {
       "post": {
         "operationId": "advance_lexicon_v2_lexicon_advance_post",
+        "parameters": [
+          {
+            "description": "v1 requests optional English definition level and style suggestions.",
+            "in": "header",
+            "name": "x-tsz-next-definition-suggestions",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "v1 requests optional English definition level and style suggestions.",
+              "title": "X-Tsz-Next-Definition-Suggestions"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -12015,6 +12030,26 @@
     "/v2/lexicon/candidates": {
       "post": {
         "operationId": "lexicon_candidates_v2_lexicon_candidates_post",
+        "parameters": [
+          {
+            "description": "v1 requests optional English definition level and style suggestions.",
+            "in": "header",
+            "name": "x-tsz-next-definition-suggestions",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "v1 requests optional English definition level and style suggestions.",
+              "title": "X-Tsz-Next-Definition-Suggestions"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -13404,6 +13439,26 @@
     "/v2/lexicon/refresh": {
       "post": {
         "operationId": "refresh_lexicon_v2_lexicon_refresh_post",
+        "parameters": [
+          {
+            "description": "v1 requests optional English definition level and style suggestions.",
+            "in": "header",
+            "name": "x-tsz-next-definition-suggestions",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "v1 requests optional English definition level and style suggestions.",
+              "title": "X-Tsz-Next-Definition-Suggestions"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
