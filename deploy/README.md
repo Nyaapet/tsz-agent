@@ -1,9 +1,6 @@
 # Agent 测试服自动发布
 
-配置 CD 后，[Deploy Agent to tshb-test](../.github/workflows/deploy-tshb-test.yml) 由本仓 main 的推送 CI 成功触发。工作流核对实际 main、同一提交的最新 CI run 和成功 attempt，再为该提交构建 Linux amd64 镜像，在隔离 PostgreSQL 上显式迁移并检查 API 和 worker。两种交付方式都使用这份已验收的镜像。交付完成后再次核对 CI，宿主机在发布锁内校验提交标签，验收时核对两个容器实际使用的镜像。
-
-- `archive`（默认）使用短时下载地址从 GitHub 制品存储下载镜像。宿主机校验制品与镜像压缩包的摘要，GitHub 凭据留在 Actions。
-- `registry` 将同一镜像从 GitHub runner 推送到私有 OCI 仓库。推送标签包含提交 SHA、发布 run ID 和 attempt，重跑不会覆盖原标签。宿主机用推送返回的 manifest digest 拉取镜像。基础镜像、Python 依赖和应用代码各有独立镜像层。GitHub Actions 构建缓存和 runner 的 containerd 镜像存储用于复用不变的镜像层，实际传输量以接入验证为准。
+配置 CD 后，[Deploy Agent to tshb-test](../.github/workflows/deploy-tshb-test.yml) 由本仓 main 的推送 CI 成功触发。工作流核对实际 main、同一提交的最新 CI run 和成功 attempt。它为该提交构建 Linux amd64 镜像，在隔离 PostgreSQL 上显式迁移，并检查 API 和 worker。测试服随后使用短时下载地址从 GitHub 制品存储拉取镜像。SSH 传输发布脚本和下载请求，GitHub 凭据留在 Actions。宿主机校验制品和镜像压缩包摘要、提交标签及两个容器实际使用的镜像。
 
 ## 一次性接入
 
@@ -30,32 +27,13 @@
 
 在 `tshb-test` 的稳定部署目录 `.env` 中可设置 `TSZ_AGENT_SUPERVISOR_RUN_LIMIT=50`，将智能词库生成调整为每账号滚动十分钟最多 50 个新批次。未设置时仍为 12。值由服务启动时读取，由受控发布应用；其他环境不受影响。
 
-## 切换到私有 OCI 仓库
-
-先确认测试服的云厂商、地域和 VPC。在同云同地域选用私有 OCI 仓库。确认 GitHub runner 能通过 HTTPS 推送，测试服能通过同地域入口拉取。如果仓库给公网和 VPC 提供不同域名，两个入口应指向同一仓库并返回同一 manifest digest。
-
-| 类型 | 名称 | 值 |
-| --- | --- | --- |
-| 可选仓库变量 | TSZ_AGENT_TSHB_TEST_IMAGE_TRANSPORT | `archive`（默认）或 `registry` |
-| 仓库变量 | TSZ_AGENT_TSHB_TEST_REGISTRY_PUSH_REPOSITORY | GitHub runner 使用的完整镜像仓库名，格式为 `主机名/命名空间/仓库`，不含协议、标签或 digest |
-| 可选仓库变量 | TSZ_AGENT_TSHB_TEST_REGISTRY_PULL_REPOSITORY | 测试服使用的同一镜像仓库名，默认使用推送仓库名 |
-| tshb-test 环境 Secrets | TSHB_TEST_REGISTRY_USERNAME、TSHB_TEST_REGISTRY_PASSWORD | 仅用于该仓库的推送账号和令牌 |
-
-在测试服为部署 SSH 用户配置对应拉取入口的只读 Docker 凭据或 credential helper，确保非交互 SSH 会话能使用。推送凭据留在 GitHub runner 的临时 Docker 配置中。保留仍需部署或恢复的镜像版本，避免仓库清理任务提前删除关联的 manifest。
-
-启用 `registry` 后，用一次授权发布验证冷拉取，再用依赖锁文件未变的发布核对基础层和依赖层命中。分别记录 GitHub runner 推送、测试服拉取和容器验收耗时。只有实测 GitHub runner 推送不稳定时，再评估同 VPC 的专用发布 runner。该 runner 只处理仓库来源校验通过的 main 推送 CI，不承接 PR 作业。
-
-### 归档回退
-
-需要恢复归档交付时，将 `TSZ_AGENT_TSHB_TEST_IMAGE_TRANSPORT` 改回 `archive`，再由本仓当前 main 的推送 CI 成功触发一次新发布。两种方式共用宿主机的事务和恢复逻辑。如果旧发布曾中断，先核对发布状态和容器。归档的下载耗时仍取决于测试服到 GitHub 制品存储的链路。必要时可临时调高工作流的 45 分钟时限，为完整下载留出时间。
-
 ## 迁移与恢复
 
 - 发布前核对独立数据库名称和当前 Alembic revision。需要升级 schema 时，[发布脚本](publish.sh) 先停止 API 和 worker，再由一次性容器显式执行 Alembic 升级。新版 API 和 worker 启动后检查该版本要求的 revision，当前 head 为 `0011_shared_lexicon_candidates`。[就绪检查](../src/tsz_agent/storage.py)
 - 同一宿主机同时只允许一个发布事务。部署前再次确认候选和 CI 版本，旧候选退出。
 - 验收要求受保护的 `/readyz` 返回 `ready`，API 和 worker 运行在同一候选镜像且没有发生重启。该门校验启动和数据库就绪，实际模型和 Rust 业务调用按改动范围另行验收。
 - 数据库 revision 未变化时，候选启动失败可恢复已识别的旧镜像。若升级失败或新 schema 下服务启动失败，保留结果供恢复，CD 不自动降级数据库。
-- 服务器的 .agent-cd/state 记录最后一次事务的提交、候选镜像引用与本地镜像 ID、CI run/attempt、迁移前后版本和状态。归档方式还记录镜像压缩包的 SHA-256。accepted 表示验收通过。rolled_back 表示原镜像已恢复且本次发布失败。migration_failed、needs_recovery 和 stop_failed 需要先核对服务器状态。SSH 断开时按这份记录核实实际结果后再重跑。
+- 服务器的 .agent-cd/state 记录最后一次事务的提交、镜像、CI run/attempt、迁移前后版本和状态。accepted 表示验收通过。rolled_back 表示原镜像已恢复且本次发布失败。migration_failed、needs_recovery 和 stop_failed 需要先核对服务器状态。SSH 断开时按这份记录核实实际结果后再重跑。
 - 手工管理部署时，以事务记录和 docker compose ps 的实际镜像为准。CD 在命令中指定本次镜像，.env 中原有的镜像设置仍由维护者管理。
 
 ### 手工回退前核对
