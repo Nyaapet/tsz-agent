@@ -12,6 +12,7 @@ from .problems import Problem
 
 SECTION_CANDIDATES_HEADER = "x-tsz-next-section-candidates"
 SHARED_CANDIDATES_HEADER = "x-tsz-next-shared-candidates"
+DEFINITION_SUGGESTIONS_HEADER = "x-tsz-next-definition-suggestions"
 
 
 def candidate_mode(request: Request) -> candidates.CandidateMode:
@@ -20,6 +21,17 @@ def candidate_mode(request: Request) -> candidates.CandidateMode:
     if request.headers.get(SECTION_CANDIDATES_HEADER) == "v1":
         return "personal"
     return "legacy"
+
+
+def with_definition_suggestions(request: Request, body: lexicon.Input) -> lexicon.Input:
+    enabled = request.headers.get(
+        DEFINITION_SUGGESTIONS_HEADER
+    ) == "v1" and body.scope.sections == ["definitions"]
+    # Only the negotiated public header enables suggestions. Include the flag in
+    # scope so legacy candidate caches cannot satisfy a recommendation request.
+    return body.model_copy(
+        update={"scope": body.scope.model_copy(update={"english_definition_suggestions": enabled})}
+    )
 
 
 def build_router(settings: Settings, store: Store) -> APIRouter:
@@ -59,6 +71,7 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
             raise Problem(503, "entry_assistant_model_unavailable")
         if not entry_assistant and not enabled():
             raise Problem(503, "generation_unavailable")
+        body = with_definition_suggestions(request, body)
         disconnected = asyncio.Event()
 
         async def watch_disconnect() -> None:
@@ -115,6 +128,11 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
     ) -> candidates.CandidateLookup:
         if not enabled():
             raise Problem(503, "generation_unavailable")
-        return await workflow.lookup(store, settings, body, mode=candidate_mode(request))
+        return await workflow.lookup(
+            store,
+            settings,
+            with_definition_suggestions(request, body),
+            mode=candidate_mode(request),
+        )
 
     return router
