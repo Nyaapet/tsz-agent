@@ -21,6 +21,7 @@ from tsz_agent.storage import Store, digest
 from . import candidates, dictionary_materials, gateway, runtime
 from .lexicon import (
     AGENTS,
+    DEFINITION_SUGGESTION_FIELDS,
     EQUIVALENT_REVIEW_TASK,
     EQUIVALENT_SENSE_TASK,
     Equivalent,
@@ -401,7 +402,7 @@ async def fetch_dictionaries(
 
 def definition_suggestion_receipt(view: View) -> list[dict[str, Any]]:
     return [
-        row.model_dump(mode="json", include={"english_level", "english_style"})
+        row.model_dump(mode="json", include=DEFINITION_SUGGESTION_FIELDS)
         for row in view.proposals.definitions
     ]
 

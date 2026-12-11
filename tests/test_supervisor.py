@@ -878,8 +878,10 @@ async def test_definition_replay_remains_compatible_when_header_changes(
             )
             assert response.status_code == 200, response.text
             row = response.json()["proposals"]["definitions"][0]
-            assert row["english"] == "a greeting"
-            assert row.get("english_level") == ("A2" if first_enabled and enabled else None)
+            expected = {"sense": 0, "english": "a greeting", "explanation": "问候语"}
+            if first_enabled and enabled:
+                expected.update(english_level="A2", english_style="definition")
+            assert row == expected
     assert calls == 1
     async with store.sessions() as db:
         run = await db.get(SupervisorRun, body.scope.run_id)

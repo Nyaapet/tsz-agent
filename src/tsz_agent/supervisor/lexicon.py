@@ -146,6 +146,9 @@ class Grammar(Strict):
     other_pattern: Text | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
+DEFINITION_SUGGESTION_FIELDS = {"english_level", "english_style"}
+
+
 class Definition(BySense):
     english: Text
     explanation: Text
@@ -273,8 +276,8 @@ class SectionAgent:
     def schema_for(self, scope: Scope) -> dict[str, Any]:
         schema = self.row.model_json_schema()
         if self.row is Definition and not scope.english_definition_suggestions:
-            schema["properties"].pop("english_level", None)
-            schema["properties"].pop("english_style", None)
+            for field in DEFINITION_SUGGESTION_FIELDS:
+                schema["properties"].pop(field, None)
         return schema
 
     def parse(self, output: object) -> Sequence[BaseModel]:
@@ -769,5 +772,5 @@ class View(Execution[Section]):
         # Older workers must still be able to replay the same run after rollback.
         return self.model_dump(
             mode="json",
-            exclude={"proposals": {"definitions": {"__all__": {"english_level", "english_style"}}}},
+            exclude={"proposals": {"definitions": {"__all__": DEFINITION_SUGGESTION_FIELDS}}},
         )
