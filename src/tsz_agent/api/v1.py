@@ -32,6 +32,8 @@ from tsz_agent.schemas import (
     RunView,
 )
 from tsz_agent.storage import Store
+from tsz_agent.supervisor.example_review_store import reconcile_expired_unsent
+from tsz_agent.supervisor.runtime import reconcile_direct_finalizations
 
 from .problems import Problem
 
@@ -40,6 +42,10 @@ def build_router(
     settings: Settings, store: Store, probes: ProbeService, chatgpt: ChatGPTLoginService
 ) -> APIRouter:
     router = APIRouter()
+
+    async def reconcile_service_calls() -> None:
+        await reconcile_expired_unsent(store)
+        await reconcile_direct_finalizations(store)
 
     @router.get("/v1/deepseek/balance")
     async def deepseek_balance(response: Response) -> DeepSeekBalance:
@@ -190,6 +196,8 @@ def build_router(
         purpose: ModelCallPurpose | None = None,
     ) -> JSONResponse:
         extended = request.headers.get("x-tsz-ledger-version") == "2"
+        if extended and run_id is None:
+            await reconcile_service_calls()
         result = await store.model_ledger(
             page, page_size, run_id, service_calls=extended, purpose=purpose if extended else None
         )
@@ -211,6 +219,8 @@ def build_router(
         purpose: ModelCallPurpose | None = None,
     ) -> JSONResponse:
         extended = request.headers.get("x-tsz-ledger-version") == "2"
+        if extended and run_id is None:
+            await reconcile_service_calls()
         result = await store.model_cost_ledger(
             page, page_size, run_id, service_calls=extended, purpose=purpose if extended else None
         )
@@ -229,6 +239,8 @@ def build_router(
     )
     async def get_cost_overview(request: Request) -> JSONResponse:
         extended = request.headers.get("x-tsz-ledger-version") == "2"
+        if extended:
+            await reconcile_service_calls()
         result = await store.model_cost_overview(service_calls=extended)
         payload = result.model_dump(mode="json")
         if not extended:

@@ -2,7 +2,7 @@ import hashlib
 import json
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Any
+from typing import Any, Literal
 from uuid import UUID, uuid4
 
 from sqlalchemy import (
@@ -22,7 +22,12 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
-from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 from tsz_agent.clients.tsz import TaskError
@@ -134,6 +139,19 @@ class ModelCall(Base):
     estimated_cost_cny: Mapped[Decimal | None] = mapped_column(Numeric(24, 12))
 
 
+def new_service_call(purpose: str, model: str, reserved_output: int) -> ModelCall:
+    reserved_at = now()
+    pricing = quote(model, reserved_at)
+    return ModelCall(
+        id=uuid4(),
+        purpose=purpose,
+        model=model,
+        reserved_output_tokens=reserved_output,
+        created_at=reserved_at,
+        pricing=pricing.model_dump(mode="json") if pricing else None,
+    )
+
+
 def estimate_call(call: ModelCall) -> None:
     call.estimated_cost_cny = estimate(
         ModelPricing.model_validate(call.pricing) if call.pricing else None,
@@ -141,6 +159,65 @@ def estimate_call(call: ModelCall) -> None:
         call.output_tokens,
         ModelCallMetrics.model_validate(call.metrics) if call.metrics else None,
     )
+
+
+async def settle_service_call_in(
+    session: AsyncSession,
+    call_id: UUID,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    metrics: ModelCallMetrics,
+    *,
+    reported_model: str | None = None,
+    verify_model: bool = False,
+) -> None:
+    call = await session.get(ModelCall, call_id, with_for_update=True)
+    if call is None or call.run_id is not None or call.metrics is not None:
+        raise TaskError("usage_receipt_invalid")
+    if any(value is not None and value < 0 for value in (input_tokens, output_tokens)):
+        raise TaskError("usage_receipt_invalid")
+    if input_tokens is not None and output_tokens is not None:
+        call.input_tokens, call.output_tokens = input_tokens, output_tokens
+        call.recorded_at = now()
+    elif verify_model:
+        call.input_tokens, call.output_tokens = input_tokens, output_tokens
+    call.metrics = metrics.model_dump(mode="json")
+    if verify_model and (reported_model is None or reported_model != call.model):
+        call.pricing = None
+    estimate_call(call)
+
+
+async def settle_unsent_call_in(
+    db: AsyncSession, call_id: UUID, phase: Literal["assistant", "review"]
+) -> None:
+    call = await db.get(ModelCall, call_id, with_for_update=True)
+    assert call is not None
+    if call.metrics is not None:
+        return
+    await settle_service_call_in(
+        db,
+        call_id,
+        0,
+        0,
+        ModelCallMetrics(
+            phase=phase,
+            outcome="cancelled",
+            duration_ms=0,
+            cache_hit_tokens=0,
+            cache_miss_tokens=0,
+        ),
+    )
+    if call.pricing is None:
+        call.pricing = ModelPricing(
+            version="not-dispatched",
+            model=call.model or "unknown",
+            tariff="off_peak",
+            quoted_at=call.created_at,
+            input_hit_per_million=Decimal(0),
+            input_miss_per_million=Decimal(0),
+            output_per_million=Decimal(0),
+        ).model_dump(mode="json")
+    call.estimated_cost_cny = Decimal(0)
 
 
 def cost_totals(total: int, priced: int, amount: Decimal | None) -> ModelCostTotals:
@@ -197,11 +274,13 @@ class Store:
             # Readiness requires the schema, not only a live database socket.
             await session.execute(select(Run).limit(1))
             revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-            if revision != "0011_shared_lexicon_candidates":
+            if revision != "0012_example_review_v2":
                 raise RuntimeError("unsupported_database_revision")
             await session.execute(text("SELECT 1 FROM agent_supervisor_runs LIMIT 1"))
             await session.execute(text("SELECT 1 FROM agent_lexicon_candidates LIMIT 1"))
             await session.execute(text("SELECT 1 FROM agent_lexicon_dictionary_materials LIMIT 1"))
+            await session.execute(text("SELECT 1 FROM agent_example_review_items LIMIT 1"))
+            await session.execute(text("SELECT 1 FROM agent_example_review_batches LIMIT 1"))
 
     async def model_selection(self) -> ModelSelection:
         async with self.sessions() as session:
@@ -378,7 +457,11 @@ class Store:
             if await session.get(Run, run_id) is None:
                 return None
             calls = [
-                ModelCallView(call_id=call.id, created_at=call.created_at, metrics=call.metrics)
+                ModelCallView(
+                    call_id=call.id,
+                    created_at=call.created_at,
+                    metrics=call.metrics,
+                )
                 for call in await session.scalars(
                     select(ModelCall)
                     .where(ModelCall.run_id == run_id)
@@ -783,20 +866,10 @@ class Store:
 
     async def reserve_service_call(self, purpose: str, model: str, reserved_output: int) -> UUID:
         """Persist a call before dispatch so a crash leaves an unknown, not a missing, spend."""
-        call_id, reserved_at = uuid4(), now()
-        pricing = quote(model, reserved_at)
+        call = new_service_call(purpose, model, reserved_output)
         async with self.sessions.begin() as session:
-            session.add(
-                ModelCall(
-                    id=call_id,
-                    purpose=purpose,
-                    model=model,
-                    reserved_output_tokens=reserved_output,
-                    created_at=reserved_at,
-                    pricing=pricing.model_dump(mode="json") if pricing else None,
-                )
-            )
-        return call_id
+            session.add(call)
+        return call.id
 
     async def settle_service_call(
         self,
@@ -806,16 +879,7 @@ class Store:
         metrics: ModelCallMetrics,
     ) -> None:
         async with self.sessions.begin() as session:
-            call = await session.get(ModelCall, call_id, with_for_update=True)
-            if call is None or call.run_id is not None or call.metrics is not None:
-                raise TaskError("usage_receipt_invalid")
-            if input_tokens is not None and output_tokens is not None:
-                if min(input_tokens, output_tokens) < 0:
-                    raise TaskError("usage_receipt_invalid")
-                call.input_tokens, call.output_tokens = input_tokens, output_tokens
-                call.recorded_at = now()
-            call.metrics = metrics.model_dump(mode="json")
-            estimate_call(call)
+            await settle_service_call_in(session, call_id, input_tokens, output_tokens, metrics)
 
     async def feedback(self, event: ReviewEvent) -> bool:
         body, payload_hash = event.model_dump(mode="json"), digest(event.model_dump(mode="json"))

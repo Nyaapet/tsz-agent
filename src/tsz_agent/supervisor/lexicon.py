@@ -3,7 +3,7 @@
 import re
 from collections import Counter
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Annotated, Any, Literal, Self
 from unicodedata import category, normalize
 from uuid import UUID
@@ -17,6 +17,7 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
 from tsz_agent.form_candidates import CandidatePos
@@ -72,6 +73,14 @@ class EquivalentCatalog(Strict):
     domains: list[EquivalentOption]
 
 
+SenseIndex = Annotated[int, Field(strict=True, ge=0)]
+
+
+class ExampleSenseHint(Strict):
+    example: SenseIndex
+    senses: Annotated[list[SenseIndex], Field(min_length=1, max_length=80)]
+
+
 class Scope(Strict):
     run_id: UUID
     entry_id: UUID
@@ -84,6 +93,9 @@ class Scope(Strict):
     senses: Annotated[list[SenseContext], Field(max_length=80)]
     existing_pos: Annotated[list[Name], Field(max_length=60)]
     examples: Annotated[list[Text], Field(max_length=50)]
+    example_sense_hints: list[ExampleSenseHint] = Field(
+        default_factory=list, max_length=50, exclude_if=lambda hints: not hints
+    )
     catalog: Annotated[dict[Name, list[Name]], Field(min_length=1, max_length=60)]
     grammar_sub_pos: Annotated[dict[Name, list[GrammarSubPosOption]], Field(max_length=60)] = Field(
         default_factory=dict, exclude_if=lambda options: not options
@@ -94,6 +106,20 @@ class Scope(Strict):
     snapshot_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     # Response negotiation is not part of the immutable business run scope.
     _english_definition_suggestions: bool = PrivateAttr(default=False)
+
+    @model_validator(mode="after")
+    def validate_example_sense_hints(self) -> Self:
+        seen: set[int] = set()
+        for hint in self.example_sense_hints:
+            if (
+                hint.example in seen
+                or hint.example >= len(self.examples)
+                or len(set(hint.senses)) != len(hint.senses)
+                or any(index >= len(self.senses) for index in hint.senses)
+            ):
+                raise ValueError("invalid example sense hints")
+            seen.add(hint.example)
+        return self
 
     @property
     def english_definition_suggestions(self) -> bool:
@@ -624,7 +650,10 @@ def validate_rows(
     *,
     entry_assistant: bool = False,
 ) -> list[dict[str, object]]:
-    rows = AGENTS[section].parse(raw)
+    agent = AGENTS[section]
+    if entry_assistant and section == "translations":
+        agent = replace(agent, limit=len(scope.examples) + len(result.examples))
+    rows = agent.parse(raw)
     senses = sense_list(scope, result)
     if section == "relations":
         return relation_rows(rows, scope.headword, len(senses), result.forms)

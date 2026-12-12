@@ -1,12 +1,21 @@
 import asyncio
-from contextlib import suppress
-from typing import Annotated
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager, suppress
+from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, Request, Response
 
 from tsz_agent.config import Settings
-from tsz_agent.storage import Store
-from tsz_agent.supervisor import candidates, example_review, gateway, lexicon, workflow
+from tsz_agent.schemas import ProblemDetails
+from tsz_agent.storage import Conflict, Store
+from tsz_agent.supervisor import (
+    candidates,
+    example_review,
+    example_review_store,
+    gateway,
+    lexicon,
+    workflow,
+)
 from tsz_agent.supervisor.runtime import AdmissionLimit
 
 from .problems import Problem
@@ -36,6 +45,31 @@ DefinitionSuggestionsHeader = Annotated[
 def with_definition_suggestions(header: str | None, body: lexicon.Input) -> lexicon.Input:
     enabled = header == "v1" and body.scope.sections == ["definitions"]
     return body.model_copy(update={"scope": body.scope.with_definition_suggestions(enabled)})
+
+
+DirectProfile = Annotated[
+    Literal["deepseek-api-v1"], Header(alias=gateway.ENTRY_ASSISTANT_PROFILE_HEADER)
+]
+
+
+@asynccontextmanager
+async def watch_disconnect(request: Request) -> AsyncIterator[asyncio.Event]:
+    event = asyncio.Event()
+
+    async def watch() -> None:
+        # FastAPI has already consumed the body. A nonblocking probe can miss
+        # a disconnect delivered by middleware on its next async checkpoint.
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+        event.set()
+
+    watcher = asyncio.create_task(watch())
+    try:
+        yield event
+    finally:
+        watcher.cancel()
+        with suppress(asyncio.CancelledError):
+            await watcher
 
 
 def build_router(settings: Settings, store: Store) -> APIRouter:
@@ -77,37 +111,25 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
         if not entry_assistant and not enabled():
             raise Problem(503, "generation_unavailable")
         body = with_definition_suggestions(definition_suggestions, body)
-        disconnected = asyncio.Event()
-
-        async def watch_disconnect() -> None:
-            # FastAPI has already consumed the request body. Wait for the ASGI event
-            # so a disconnect isn't missed by a nonblocking probe through middleware.
-            if (await request.receive())["type"] == "http.disconnect":
-                disconnected.set()
-
-        watcher = asyncio.create_task(watch_disconnect())
         try:
-            view = await workflow.advance(
-                store,
-                settings,
-                body,
-                force_refresh=refresh,
-                mode=candidate_mode(request),
-                disconnected=disconnected.is_set,
-                entry_model=entry_model,
-            )
-            # A replay can return a completed run generated before the current rules.
-            for row in view.proposals.grammar:
-                lexicon.retain_grammar_sub_pos(row, body.scope)
-            for equivalent in view.proposals.equivalents:
-                lexicon.retain_equivalent_suggestion(equivalent, body.scope.equivalent_catalog)
-            return view
+            async with watch_disconnect(request) as disconnected:
+                view = await workflow.advance(
+                    store,
+                    settings,
+                    body,
+                    force_refresh=refresh,
+                    mode=candidate_mode(request),
+                    disconnected=disconnected.is_set,
+                    entry_model=entry_model,
+                )
+                # A replay can return a completed run generated before the current rules.
+                for row in view.proposals.grammar:
+                    lexicon.retain_grammar_sub_pos(row, body.scope)
+                for equivalent in view.proposals.equivalents:
+                    lexicon.retain_equivalent_suggestion(equivalent, body.scope.equivalent_catalog)
+                return view
         except AdmissionLimit as exc:
             raise Problem(429, "run_limit") from exc
-        finally:
-            watcher.cancel()
-            with suppress(asyncio.CancelledError):
-                await watcher
 
     @router.post("/lexicon/advance")
     async def advance_lexicon(
@@ -117,15 +139,85 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
     ) -> lexicon.View:
         return await execute(request, body, definition_suggestions=definition_suggestions)
 
-    @router.post("/lexicon/entry-assistant/advance")
-    async def advance_entry_assistant(request: Request, body: lexicon.Input) -> lexicon.View:
-        return await execute(request, body, entry_assistant=True)
+    @router.post("/lexicon/entry-assistant/advance", include_in_schema=False)
+    @router.post("/lexicon/entry-assistant/review-examples", include_in_schema=False)
+    @router.post("/lexicon/entry-assistant/direct/review-examples", include_in_schema=False)
+    async def retired_entry_assistant() -> None:
+        raise Problem(503, "entry_assistant_model_unavailable")
 
-    @router.post("/lexicon/entry-assistant/review-examples")
+    profiled_response: dict[int | str, dict[str, Any]] = {
+        200: {
+            "headers": {
+                gateway.ENTRY_ASSISTANT_PROFILE_HEADER: {
+                    "schema": {"type": "string", "const": gateway.ENTRY_ASSISTANT_PROFILE},
+                    "description": "Profile used to execute the request.",
+                }
+            }
+        },
+    }
+
+    @router.post(
+        "/lexicon/entry-assistant/direct/advance",
+        responses={
+            **profiled_response,
+            409: {
+                "description": "The same run cannot be used with a different scope or profile configuration.",
+                "headers": profiled_response[200]["headers"],
+                "content": {
+                    "application/problem+json": {"schema": ProblemDetails.model_json_schema()}
+                },
+            },
+        },
+    )
+    async def advance_entry_assistant(
+        request: Request,
+        response: Response,
+        body: lexicon.Input,
+        profile: DirectProfile,
+    ) -> lexicon.View:
+        try:
+            view = await execute(request, body, entry_assistant=True)
+        except Conflict as exc:
+            if str(exc) != "run_scope_changed":
+                raise
+            raise Problem(
+                409, str(exc), headers={gateway.ENTRY_ASSISTANT_PROFILE_HEADER: profile}
+            ) from exc
+        response.headers[gateway.ENTRY_ASSISTANT_PROFILE_HEADER] = profile
+        return view
+
+    @router.post("/lexicon/entry-assistant/direct/review-examples-v2", responses=profiled_response)
     async def review_examples(
+        request: Request,
+        response: Response,
         body: example_review.ExampleReviewInput,
+        batch: Annotated[str, Header(alias=gateway.REVIEW_BATCH_HEADER, pattern=r"^[0-9a-f]{64}$")],
+        profile: DirectProfile,
+        test_run: Annotated[
+            str | None, Header(alias="X-TSZ-Test-Run", pattern=r"^[a-z0-9][a-z0-9_-]{7,79}$")
+        ] = None,
     ) -> example_review.ExampleReviewResult:
-        return await example_review.review(settings, body)
+        async with watch_disconnect(request) as disconnected:
+            result = await example_review.review(
+                store, settings, body, batch, disconnected.is_set, test_run
+            )
+        response.headers[gateway.ENTRY_ASSISTANT_PROFILE_HEADER] = profile
+        return result
+
+    @router.post("/lexicon/entry-assistant/direct/review-status-v2", responses=profiled_response)
+    async def review_status(
+        response: Response,
+        body: example_review.ReviewStatusInput,
+        profile: DirectProfile,
+        test_run: Annotated[
+            str | None, Header(alias="X-TSZ-Test-Run", pattern=r"^[a-z0-9][a-z0-9_-]{7,79}$")
+        ] = None,
+    ) -> example_review.ReviewStatusResult:
+        results = await example_review_store.read_results(store, body.keys, test_run)
+        response.headers[gateway.ENTRY_ASSISTANT_PROFILE_HEADER] = profile
+        return example_review.ReviewStatusResult(
+            items=[example_review.item_result(row) for row in results.values()]
+        )
 
     @router.post("/lexicon/refresh")
     async def refresh_lexicon(
