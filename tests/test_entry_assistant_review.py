@@ -236,9 +236,8 @@ async def test_non_stop_completion_preserves_valid_usage(
     assert response.json()["items"][0]["reason"] == "model_incomplete"
     async with store.sessions() as db:
         call = (await db.scalars(select(ModelCall))).one()
-        assert call.input_tokens == expected and call.output_tokens == (
-            15 if expected is not None else None
-        )
+        assert call.input_tokens == expected and call.output_tokens == 15
+        assert (call.recorded_at is not None) == (expected is not None)
         batch = await db.get(example_review_store.ReviewBatch, ("", batch_key(items)))
         assert batch.attempts[0]["receipt"]["output_tokens"] == 15
         assert (

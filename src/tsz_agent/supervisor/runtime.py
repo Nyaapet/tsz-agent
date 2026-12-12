@@ -16,6 +16,7 @@ from tsz_agent.schemas import ModelCallMetrics
 from tsz_agent.storage import (
     Base,
     Conflict,
+    ModelCall,
     Store,
     new_service_call,
     settle_service_call_in,
@@ -159,6 +160,39 @@ async def claim[K: str](
     )
 
 
+def _available_budget(budget: dict[str, int]) -> bool:
+    return (
+        budget["requests"] <= 16
+        and budget["input_bytes"] <= 512 * 1024
+        and budget["max_output_tokens"] <= 38_400
+    )
+
+
+def _add_budget(
+    previous: dict[str, int], requests: int, input_bytes: int, output: int
+) -> dict[str, int]:
+    return {
+        "requests": previous.get("requests", 0) + requests,
+        "input_bytes": previous.get("input_bytes", 0) + input_bytes,
+        "max_output_tokens": previous.get("max_output_tokens", 0) + output,
+    }
+
+
+async def fits_paid_batches(
+    store: Store, run_id: UUID, sizes: list[int], max_output_tokens: int
+) -> bool:
+    async with store.sessions() as db:
+        run = await db.get(SupervisorRun, run_id)
+        return run is not None and _available_budget(
+            _add_budget(
+                run.receipts.get("_direct_budget", {}),
+                len(sizes),
+                sum(sizes),
+                len(sizes) * max_output_tokens,
+            )
+        )
+
+
 async def reserve_paid_call(
     store: Store,
     run_id: UUID,
@@ -182,17 +216,10 @@ async def reserve_paid_call(
             )
         ):
             return None
-        previous = run.receipts.get("_direct_budget", {})
-        budget = {
-            "requests": previous.get("requests", 0) + 1,
-            "input_bytes": previous.get("input_bytes", 0) + input_bytes,
-            "max_output_tokens": previous.get("max_output_tokens", 0) + max_output_tokens,
-        }
-        if (
-            budget["requests"] > 16
-            or budget["input_bytes"] > 512 * 1024
-            or budget["max_output_tokens"] > 38_400
-        ):
+        budget = _add_budget(
+            run.receipts.get("_direct_budget", {}), 1, input_bytes, max_output_tokens
+        )
+        if not _available_budget(budget):
             return None
         call = new_service_call("assistant", model, max_output_tokens)
         if call_id is not None:
@@ -216,6 +243,9 @@ async def _apply_direct_finish(
         if receipt is None:
             await settle_unsent_call_in(db, UUID(call_id), "assistant")
             continue
+        call = await db.get(ModelCall, UUID(call_id), with_for_update=True)
+        if call is not None and call.metrics is not None:
+            continue  # A commit may have succeeded before the caller received its acknowledgement.
         input_tokens, output_tokens = receipt.get("input_tokens"), receipt.get("output_tokens")
         reported_model = receipt.get("model")
         await settle_service_call_in(
@@ -243,10 +273,16 @@ async def _apply_direct_finish(
                 **active.get("_direct_reported_models", {}),
                 call_id: reported_model,
             }
-    section = finalization["section"]
-    active[section] = {**active[section], **finalization["receipt"], "state": finalization["state"]}
+    if "view" in finalization:
+        section = finalization["section"]
+        active[section] = {
+            **active[section],
+            **finalization["receipt"],
+            "state": finalization["state"],
+        }
+        run.view, run.deadline = finalization["view"], None
     active.pop("_direct_finalization", None)
-    run.receipts, run.view, run.deadline = active, finalization["view"], None
+    run.receipts = active
 
 
 async def reconcile_direct_finalizations(store: Store) -> None:
@@ -281,20 +317,28 @@ async def finish_direct[K: str](
         run = await db.get(SupervisorRun, view.run_id, with_for_update=True)
         assert run is not None
         current = type(view).model_validate(run.view)
-        if not any(s.section == pending.section and s.state == "running" for s in current.steps):
-            return current.model_dump(mode="json")
-        stop_after_failure(run, view)
-        view.done = all(s.state in {"completed", "failed"} for s in view.steps)
-        outcome = {
-            "section": pending.section,
-            "state": pending.state,
-            "view": view.stored_view(),
-            "receipt": receipt,
-            "calls": calls,
-        }
+        running = any(s.section == pending.section and s.state == "running" for s in current.steps)
         existing = run.receipts.get("_direct_finalization")
-        if existing is not None and outcome != existing:
-            raise Conflict("direct_settlement_changed")
+        if running:
+            stop_after_failure(run, view)
+            view.done = all(s.state in {"completed", "failed"} for s in view.steps)
+            outcome = {
+                "section": pending.section,
+                "state": pending.state,
+                "view": view.stored_view(),
+                "receipt": receipt,
+                "calls": calls,
+            }
+            if existing is not None and outcome != existing:
+                raise Conflict("direct_settlement_changed")
+        else:
+            if not calls:
+                return current.model_dump(mode="json")
+            # Expiry can finalize the view first, but cannot erase this call's evidence.
+            outcome = {"calls": calls}
+            if existing is not None and existing != outcome:
+                await _apply_direct_finish(db, run, existing)
+                existing = None
         if existing is None:
             run.receipts = {**run.receipts, "_direct_finalization": outcome}
     async with store.sessions.begin() as db:
@@ -304,7 +348,8 @@ async def finish_direct[K: str](
             existing := run.receipts.get("_direct_finalization")
         ) is not None and existing == outcome:
             await _apply_direct_finish(db, run, existing)
-            return view.model_dump(mode="json")
+            if running:
+                return view.model_dump(mode="json")
         return type(view).model_validate(run.view).model_dump(mode="json")
 
 

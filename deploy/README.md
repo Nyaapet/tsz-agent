@@ -40,7 +40,7 @@
 
 `0002` 调用账本、`0003` 缓存与耗时观测、`0004` 价格快照及金额、`0007` 助手账本、`0008_supervisor` 智能词库执行、`0012_example_review_v2` 例句复核证据各有数据保护，存在相应记录时会拒绝降级。保留业务回执、账本和历史结果。`0005` 和 `0006` 还会分别拦截仍在排队或运行的 OpenCode 任务与仍在运行的模型探测。候选表和词典资料的丢失范围见[候选迁移说明](../docs/features/lexicon-candidate-reuse/README.md#迁移与验证)。[迁移代码](../migrations/versions)
 
-手工回退 `0012` 前先关闭 Rust 的直连助手入口，停止 Agent API、worker 和相关调用方，核对无在途写入及回退镜像对应的 Rust 版本。降级事务按批次表、项目表顺序取得排他锁后才检查证据。若有留存记录，保留原 revision 和数据，不为回退清空。启动 `0011` 对应的旧镜像前移除 `TSZ_AGENT_ENTRY_ASSISTANT_MODEL=deepseek-flash`，或恢复目标旧版明确接受的原值；仅关闭 Supervisor 不能绕过旧版启动时的配置校验。回退后分别核对 API 与 worker 就绪，保持直连入口关闭，直到确认配套版本可用。
+手工回退 `0012` 前核对 Rust 的 `LEXICON_NEXT_ENTRY_ASSISTANT_ENABLED` 和 `LEXICON_NEXT_EXAMPLE_REVIEW_REQUIRED` 两个独立开关，关闭旧协议调用前先暂停受影响的发布写入，不能临时绕过已经启用的复核门禁。停止 Agent API、worker 和相关调用方，核对无在途写入及回退镜像对应的 Rust 版本。降级事务先取得排他锁，再检查已留存的复核证据、待结算直连生成记录及已保存的部分用量。若有相关记录，保留原 revision 和数据，不为回退清空。启动 `0011` 对应的旧镜像前移除 `TSZ_AGENT_ENTRY_ASSISTANT_MODEL=deepseek-flash`，或恢复目标旧版明确接受的原值；仅关闭 Supervisor 不能绕过旧版启动时的配置校验。回退后分别核对 API 与 worker 就绪，保持受影响入口关闭，直到配套版本就绪。正向发布也按先 Agent 后 Rust 执行上述过渡门禁，配套就绪并验收后再恢复受影响入口。
 
 `0012` 不转换旧待审记录。测试资源清理由运维先用精确 `test_run` 只读列举 `agent_example_review_items` 和 `agent_example_review_batches`，以该范围内的完整 `item_keys` 核对所有批次引用（包括复用项），再从同批批次的 `attempts[].id` 对账到 `agent_model_calls`。同一个外部键可以存在于多个隔离范围，正式记录的 `test_run` 为 `NULL`。先停止该测试批写入；存在活动派发、待结算记录、未知费用或跨批引用时保留记录并报告，不直接删除。清理授权只覆盖已确认由该批独占的项、批次与调用记录；清理后以相同范围和键复查。普通历史/费用账本不按时间窗、profile 或词头删除。
 

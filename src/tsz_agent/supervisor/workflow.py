@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from time import perf_counter
 from typing import Any
 from uuid import uuid4
@@ -11,6 +11,7 @@ from uuid import uuid4
 import httpx
 from openai import APIError
 from pydantic import ValidationError
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tsz_agent.clients.tsz import TaskError
@@ -73,6 +74,7 @@ async def infer(
     *,
     complete: gateway.Completion | None = None,
     entry_assistant: bool = False,
+    check_batch_budget: Callable[[list[int]], Awaitable[bool]] | None = None,
 ) -> tuple[object, dict[str, Any]]:
     complete = complete or gateway.complete
     agent = AGENTS[section]
@@ -124,7 +126,9 @@ async def infer(
             "只返回符合 JSON Schema 的对象，唯一键为 items。\n"
             + json.dumps(agent.schema_for(scope), ensure_ascii=False)
         )
-        return await infer_translations(settings, scope, view, instruction, complete)
+        return await infer_translations(
+            settings, scope, view, instruction, complete, check_batch_budget
+        )
     if section == "grammar":
         context["grammar_sub_pos"] = {
             pos: [option.model_dump() for option in scope.grammar_sub_pos.get(pos, [])]
@@ -207,7 +211,12 @@ async def infer(
 
 
 async def infer_translations(
-    settings: Settings, scope: Scope, view: View, instruction: str, complete: gateway.Completion
+    settings: Settings,
+    scope: Scope,
+    view: View,
+    instruction: str,
+    complete: gateway.Completion,
+    check_batch_budget: Callable[[list[int]], Awaitable[bool]] | None,
 ) -> tuple[object, dict[str, Any]]:
     agent = AGENTS["translations"]
     count = len(scope.examples) + len(view.proposals.examples)
@@ -216,23 +225,27 @@ async def infer_translations(
     while start < count:
         for end in range(min(count, start + agent.limit), start, -1):
             context = translation_context(scope, view, instruction, start, end)
-            if (
-                gateway.entry_assistant_input_size(instruction, context)
-                <= gateway.ENTRY_ASSISTANT_INPUT_LIMIT
-            ):
-                batches.append((start, end, context))
+            size = gateway.entry_assistant_input_size(instruction, context)
+            # Reserve room for translated text and the indexed JSON envelope; the provider cap still applies.
+            output_hint = 64 + sum(len(example.encode()) + 32 for example in context["examples"])
+            if size <= gateway.ENTRY_ASSISTANT_INPUT_LIMIT and output_hint <= gateway.OUTPUT_LIMIT:
+                batches.append((start, end, context, size))
                 start = end
                 break
         else:
             raise TaskError("entry_assistant_input_limit", retryable=False)
 
+    if check_batch_budget is not None and not await check_batch_budget(
+        [size for _, _, _, size in batches]
+    ):
+        raise TaskError("entry_assistant_budget_exhausted", retryable=False)
     result: list[dict[str, Any]] = []
-    receipt: dict[str, Any] = {}
-    for start, end, context in batches:
+    receipt: dict[str, Any] | None = None
+    for start, end, context, _ in batches:
         raw, usage = await complete(settings, instruction, context)
         if usage.get("failure_code"):
             return None, usage
-        if not receipt:
+        if receipt is None:
             receipt = usage.copy()
         else:
             add_token_usage(receipt, usage)
@@ -240,7 +253,7 @@ async def infer_translations(
         if len(items) != end - start or {row.example for row in items} != set(range(end - start)):
             raise ValueError("invalid_translation_coverage")
         result.extend({**row.model_dump(), "example": start + row.example} for row in items)
-    return {"items": result}, receipt
+    return {"items": result}, receipt or {}
 
 
 def translation_context(
@@ -273,8 +286,8 @@ def translation_context(
     }
     if len(by_example) < end - start:
         reference = [
-            {"pos": sense.pos, "gloss": sense.gloss[:80]} for sense in senses[:4] if sense.gloss
-        ]
+            {"pos": sense.pos, "gloss": sense.gloss[:80]} for sense in senses if sense.gloss.strip()
+        ][:4]
         if reference:
             with_reference = {**context, "reference_senses": reference}
             if (
@@ -496,6 +509,16 @@ def add_token_usage(total: dict[str, Any], usage: dict[str, Any]) -> None:
     for key in ("input_tokens", "output_tokens"):
         first, second = total.get(key), usage.get(key)
         total[key] = first + second if isinstance(first, int) and isinstance(second, int) else None
+    cache_keys = ("cache_hit_tokens", "cache_miss_tokens")
+    if any(key in total or key in usage for key in cache_keys):
+        pairs = [(total.get(key), usage.get(key)) for key in cache_keys]
+        known = all(isinstance(value, int) for pair in pairs for value in pair)
+        for key, (first, second) in zip(cache_keys, pairs, strict=True):
+            total[key] = (
+                first + second
+                if known and isinstance(first, int) and isinstance(second, int)
+                else None
+            )
 
 
 async def lookup(
@@ -675,15 +698,22 @@ async def advance(
                         call_key = str(call_id)
                         # Retain the identity even if the reservation commits during cancellation.
                         direct_calls[call_key] = None
-                        reserved = await runtime.reserve_paid_call(
-                            store,
-                            scope.run_id,
-                            section,
-                            size,
-                            gateway.OUTPUT_LIMIT,
-                            reserved_model,
-                            call_id=call_id,
-                        )
+                        try:
+                            reserved = await runtime.reserve_paid_call(
+                                store,
+                                scope.run_id,
+                                section,
+                                size,
+                                gateway.OUTPUT_LIMIT,
+                                reserved_model,
+                                call_id=call_id,
+                            )
+                        except DBAPIError as exc:
+                            if not gateway.retryable_database_error(exc):
+                                raise
+                            raise TaskError(
+                                "entry_assistant_reservation_unconfirmed", retryable=False
+                            ) from exc
                         if reserved is None:
                             direct_calls.pop(call_key)
                             raise TaskError("entry_assistant_budget_exhausted", retryable=False)
@@ -724,8 +754,19 @@ async def advance(
                         }
                         return value, usage
 
+                    async def fits_batches(sizes: list[int]) -> bool:
+                        return await runtime.fits_paid_batches(
+                            store, scope.run_id, sizes, gateway.OUTPUT_LIMIT
+                        )
+
                     raw, receipt = await infer(
-                        settings, scope, section, view, complete=call, entry_assistant=True
+                        settings,
+                        scope,
+                        section,
+                        view,
+                        complete=call,
+                        entry_assistant=True,
+                        check_batch_budget=fits_batches,
                     )
                 try:
                     rows = validate_rows(

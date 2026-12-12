@@ -7,8 +7,23 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 revision = "0012_example_review_v2"
 down_revision = "0011_shared_lexicon_candidates"
 
+# The original check was unnamed in 0002; PostgreSQL assigns this name.
+_USAGE_CHECK = "agent_model_calls_check1"
+_COMPLETE_OR_EMPTY = (
+    "(recorded_at IS NULL AND input_tokens IS NULL AND output_tokens IS NULL) OR "
+    "(recorded_at IS NOT NULL AND input_tokens IS NOT NULL AND output_tokens IS NOT NULL)"
+)
+_PARTIAL_DIRECT = (
+    "run_id IS NULL AND recorded_at IS NULL AND metrics IS NOT NULL "
+    "AND ((input_tokens IS NULL) <> (output_tokens IS NULL))"
+)
+
 
 def upgrade() -> None:
+    op.drop_constraint(_USAGE_CHECK, "agent_model_calls", type_="check")
+    op.create_check_constraint(
+        _USAGE_CHECK, "agent_model_calls", f"({_COMPLETE_OR_EMPTY}) OR ({_PARTIAL_DIRECT})"
+    )
     op.create_table(
         "agent_example_review_batches",
         sa.Column("scope_key", sa.Text(), primary_key=True, server_default=""),
@@ -65,7 +80,7 @@ def downgrade() -> None:
         raise RuntimeError("example review downgrade requires READ COMMITTED")
     connection.execute(
         sa.text(
-            "LOCK TABLE agent_example_review_batches, agent_example_review_items "
+            "LOCK TABLE agent_example_review_batches, agent_example_review_items, agent_supervisor_runs, agent_model_calls "
             "IN ACCESS EXCLUSIVE MODE"
         )
     )
@@ -75,6 +90,20 @@ def downgrade() -> None:
         )
     ):
         raise RuntimeError("cannot downgrade with retained example review evidence")
+    if connection.scalar(
+        sa.text(
+            "SELECT EXISTS (SELECT 1 FROM agent_supervisor_runs WHERE receipts ? '_direct_finalization')"
+        )
+    ):
+        raise RuntimeError("cannot downgrade with pending direct generation settlement")
+    if connection.scalar(
+        sa.text(
+            "SELECT EXISTS (SELECT 1 FROM agent_model_calls WHERE (input_tokens IS NULL) <> (output_tokens IS NULL))"
+        )
+    ):
+        raise RuntimeError("cannot downgrade with retained partial generation or review usage")
+    op.drop_constraint(_USAGE_CHECK, "agent_model_calls", type_="check")
+    op.create_check_constraint(_USAGE_CHECK, "agent_model_calls", _COMPLETE_OR_EMPTY)
     op.drop_index("ix_agent_supervisor_runs_direct_pending", table_name="agent_supervisor_runs")
     op.drop_table("agent_example_review_items")
     op.drop_table("agent_example_review_batches")

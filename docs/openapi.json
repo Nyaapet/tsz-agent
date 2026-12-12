@@ -13218,7 +13218,16 @@
                 }
               }
             },
-            "description": "Problem Details"
+            "description": "The same run cannot be used with a different scope or profile configuration.",
+            "headers": {
+              "X-TSZ-Entry-Assistant-Profile": {
+                "description": "Profile used to execute the request.",
+                "schema": {
+                  "const": "deepseek-api-v1",
+                  "type": "string"
+                }
+              }
+            }
           },
           "422": {
             "content": {

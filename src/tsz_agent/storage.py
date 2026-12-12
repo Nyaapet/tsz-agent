@@ -179,6 +179,8 @@ async def settle_service_call_in(
     if input_tokens is not None and output_tokens is not None:
         call.input_tokens, call.output_tokens = input_tokens, output_tokens
         call.recorded_at = now()
+    elif verify_model:
+        call.input_tokens, call.output_tokens = input_tokens, output_tokens
     call.metrics = metrics.model_dump(mode="json")
     if verify_model and (reported_model is None or reported_model != call.model):
         call.pricing = None

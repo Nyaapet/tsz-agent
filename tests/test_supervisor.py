@@ -584,8 +584,11 @@ async def test_long_translation_fits_without_form_catalog(settings):
         sources=[],
     )
 
+    sent = []
+
     async def complete(_, instruction, context, **kwargs):
-        assert context["examples"] == body.scope.examples
+        assert "catalog" not in context
+        sent.extend(context["examples"])
         assert runtime.gateway.entry_assistant_input_size(instruction, context) <= 65536
         return {
             "items": [{"example": i, "text": "译文"} for i, _ in enumerate(context["examples"])]
@@ -594,6 +597,7 @@ async def test_long_translation_fits_without_form_catalog(settings):
     await runtime.infer(
         settings, body.scope, "translations", view, complete=complete, entry_assistant=True
     )
+    assert sent == body.scope.examples
 
 
 @pytest.mark.parametrize("complete", [True, False])

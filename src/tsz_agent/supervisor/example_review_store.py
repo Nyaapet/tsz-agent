@@ -6,8 +6,8 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, Index, String, Text, cast, select, text
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB, insert
+from sqlalchemy import CheckConstraint, DateTime, Index, String, Text, or_, select, text
+from sqlalchemy.dialects.postgresql import JSONB, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -15,6 +15,7 @@ from tsz_agent.schemas import ModelCallMetrics
 from tsz_agent.storage import (
     Base,
     Conflict,
+    ModelCall,
     Store,
     new_service_call,
     settle_service_call_in,
@@ -96,21 +97,34 @@ async def _settle_unsent(db: AsyncSession, attempts: set[UUID]) -> None:
 
 async def reconcile_expired_unsent(store: Store) -> None:
     """Materialize proven zeros before reporting service costs, without dispatching or recovering."""
-    async with store.sessions.begin() as db:
-        expired = await db.scalars(
-            select(ReviewItem)
-            .where(
-                ReviewItem.state == "not_sent",
-                ReviewItem.attempt_id.is_not(None),
-                ReviewItem.deadline <= datetime.now(UTC),
-            )
-            .order_by(ReviewItem.scope_key, ReviewItem.key)
-            .limit(256)
-            .with_for_update(skip_locked=True)
-        )
-        await _settle_unsent(db, {_not_sent(row) for row in expired})
     try:
         async with asyncio.timeout(2):
+            async with store.sessions.begin() as db:
+                expired = list(
+                    await db.scalars(
+                        select(ReviewItem)
+                        .where(
+                            ReviewItem.state == "not_sent",
+                            ReviewItem.attempt_id.is_not(None),
+                            ReviewItem.deadline <= datetime.now(UTC),
+                        )
+                        .order_by(ReviewItem.scope_key, ReviewItem.key)
+                        .limit(256)
+                        .with_for_update(skip_locked=True)
+                    )
+                )
+                if expired:
+                    unlocked = set(
+                        await db.scalars(
+                            select(ModelCall.id)
+                            .where(ModelCall.id.in_({row.attempt_id for row in expired}))
+                            .order_by(ModelCall.id)
+                            .with_for_update(skip_locked=True)
+                        )
+                    )
+                    await _settle_unsent(
+                        db, {_not_sent(row) for row in expired if row.attempt_id in unlocked}
+                    )
             async with store.sessions() as db:
                 batches = list(
                     await db.scalars(
@@ -121,7 +135,7 @@ async def reconcile_expired_unsent(store: Store) -> None:
                     )
                 )
             for batch in batches:
-                await _reconcile_batch(store, batch)
+                await _reconcile_batch(store, batch, timeout=0.25)
     except TimeoutError:
         # A separate settlement transaction can still own these rows.
         pass
@@ -295,11 +309,18 @@ async def finish(
     async with store.sessions.begin() as db:
         batch = await db.get(ReviewBatch, (test_run or "", batch_key), with_for_update=True)
         assert batch is not None
-        if any(record["id"] == str(attempt) and "receipt" in record for record in batch.attempts):
+        record = next(record for record in batch.attempts if record["id"] == str(attempt))
+        if "receipt" in record:
             return
         rows = await _items(db, keys, test_run)
         if len(rows) != len(keys) or any(row.attempt_id != attempt for row in rows):
             raise Conflict("example_review_attempt_changed")
+        unbilled = (
+            receipt is not None
+            and receipt.get("completion_observed") is True
+            and receipt.get("model") == record.get("model")
+            and receipt.get("input_tokens") == receipt.get("output_tokens") == 0
+        )
         if receipt is not None:
             await settle_service_call_in(
                 db,
@@ -310,8 +331,8 @@ async def finish(
                     phase="review",
                     outcome="response",
                     duration_ms=elapsed_ms,
-                    cache_hit_tokens=receipt.get("cache_hit_tokens"),
-                    cache_miss_tokens=receipt.get("cache_miss_tokens"),
+                    cache_hit_tokens=0 if unbilled else receipt.get("cache_hit_tokens"),
+                    cache_miss_tokens=0 if unbilled else receipt.get("cache_miss_tokens"),
                 ),
                 reported_model=receipt.get("model"),
                 verify_model=True,
@@ -326,6 +347,8 @@ async def finish(
             row.verdict = verdicts.get(row.key)
             if row.verdict is not None:
                 row.state, row.reason = "succeeded", None
+            elif unbilled:
+                row.state, row.reason = "failed_unbilled", "example_review_unbilled"
             elif receipt is not None:
                 row.state, row.reason = "failed_observed", reason
             else:
@@ -390,28 +413,49 @@ async def _apply_settlement(
         )
 
 
-async def _reconcile_batch(store: Store, batch: ReviewBatch) -> None:
+async def _reconcile_batch(
+    store: Store,
+    batch: ReviewBatch,
+    attempts: set[str] | None = None,
+    *,
+    timeout: float | None = None,
+) -> None:
     for record in batch.attempts:
-        if "settlement" in record and "receipt" not in record:
-            await _apply_settlement(
-                store,
-                batch.key,
-                UUID(record["id"]),
-                record["items"],
-                record["settlement"],
-                batch.test_run,
-            )
+        if "settlement" not in record or "receipt" in record:
+            continue
+        if attempts is not None and record["id"] not in attempts:
+            continue
+        try:
+            async with asyncio.timeout(timeout):
+                await _apply_settlement(
+                    store,
+                    batch.key,
+                    UUID(record["id"]),
+                    record["items"],
+                    record["settlement"],
+                    batch.test_run,
+                )
+        except TimeoutError:
+            if timeout is None:
+                raise
 
 
 async def _pending_batches(
-    db: AsyncSession, keys: list[str], test_run: str | None
+    db: AsyncSession, attempts: set[str], test_run: str | None
 ) -> list[ReviewBatch]:
+    if not attempts:
+        return []
     return list(
         await db.scalars(
             select(ReviewBatch).where(
                 _PENDING_SETTLEMENT,
                 ReviewBatch.scope_key == (test_run or ""),
-                ReviewBatch.item_keys.has_any(cast(keys, ARRAY(Text))),
+                or_(
+                    *(
+                        ReviewBatch.attempts.contains([{"id": attempt}])
+                        for attempt in sorted(attempts)
+                    )
+                ),
             )
         )
     )
@@ -419,9 +463,19 @@ async def _pending_batches(
 
 async def reconcile_review(store: Store, keys: list[str], test_run: str | None) -> None:
     async with store.sessions() as db:
-        batches = await _pending_batches(db, keys, test_run)
+        attempts = {
+            str(attempt)
+            for attempt in await db.scalars(
+                select(ReviewItem.attempt_id).where(
+                    ReviewItem.scope_key == (test_run or ""),
+                    ReviewItem.key.in_(keys),
+                    ReviewItem.attempt_id.is_not(None),
+                )
+            )
+        }
+        batches = await _pending_batches(db, attempts, test_run)
     for batch in batches:
-        await _reconcile_batch(store, batch)
+        await _reconcile_batch(store, batch, attempts)
 
 
 async def read_results(
@@ -438,11 +492,13 @@ async def read_results(
         waiting = [
             row
             for row in rows
-            if row.attempt_id is not None and row.state in {"dispatching", "unknown"}
+            if row.attempt_id is not None
+            and (
+                row.state in {"dispatching", "unknown"}
+                or (row.state == "not_sent" and row.reason is None)
+            )
         ]
-        batches = (
-            await _pending_batches(db, [row.key for row in waiting], test_run) if waiting else []
-        )
+        batches = await _pending_batches(db, {str(row.attempt_id) for row in waiting}, test_run)
     settling = {
         record["id"]
         for batch in batches

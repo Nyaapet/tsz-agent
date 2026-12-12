@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import Field, ValidationError, model_validator
+from sqlalchemy.exc import DBAPIError
 
 from tsz_agent.clients.tsz import TaskError
 from tsz_agent.config import Settings
@@ -176,9 +177,15 @@ async def review(
             )
             if claim is not None:
                 attempt, claimed = claim
-                dispatched = await rows.begin_dispatch(
-                    store, attempt, claimed, disconnected, test_run
-                )
+                try:
+                    dispatched = await rows.begin_dispatch(
+                        store, attempt, claimed, disconnected, test_run
+                    )
+                except DBAPIError as exc:
+                    if not gateway.retryable_database_error(exc):
+                        raise
+                    # The attempt ID is already durable, and no HTTP request has started.
+                    proved_unsent = True
                 if dispatched and disconnected():
                     proved_unsent = True
                 elif dispatched:

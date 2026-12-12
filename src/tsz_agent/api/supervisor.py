@@ -6,7 +6,8 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Header, Request, Response
 
 from tsz_agent.config import Settings
-from tsz_agent.storage import Store
+from tsz_agent.schemas import ProblemDetails
+from tsz_agent.storage import Conflict, Store
 from tsz_agent.supervisor import (
     candidates,
     example_review,
@@ -155,14 +156,33 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
         },
     }
 
-    @router.post("/lexicon/entry-assistant/direct/advance", responses=profiled_response)
+    @router.post(
+        "/lexicon/entry-assistant/direct/advance",
+        responses={
+            **profiled_response,
+            409: {
+                "description": "The same run cannot be used with a different scope or profile configuration.",
+                "headers": profiled_response[200]["headers"],
+                "content": {
+                    "application/problem+json": {"schema": ProblemDetails.model_json_schema()}
+                },
+            },
+        },
+    )
     async def advance_entry_assistant(
         request: Request,
         response: Response,
         body: lexicon.Input,
         profile: DirectProfile,
     ) -> lexicon.View:
-        view = await execute(request, body, entry_assistant=True)
+        try:
+            view = await execute(request, body, entry_assistant=True)
+        except Conflict as exc:
+            if str(exc) != "run_scope_changed":
+                raise
+            raise Problem(
+                409, str(exc), headers={gateway.ENTRY_ASSISTANT_PROFILE_HEADER: profile}
+            ) from exc
         response.headers[gateway.ENTRY_ASSISTANT_PROFILE_HEADER] = profile
         return view
 

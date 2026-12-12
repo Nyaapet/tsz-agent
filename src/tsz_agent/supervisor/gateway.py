@@ -13,7 +13,7 @@ from typing import Any, Protocol
 
 import httpx
 from openai import AsyncOpenAI
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import DBAPIError, OperationalError
 from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 
 from tsz_agent.clients.tsz import TaskError
@@ -85,18 +85,23 @@ class DirectCall:
             self.may_have_sent = True
 
 
+def retryable_database_error(exc: DBAPIError) -> bool:
+    sqlstate = str(getattr(exc.orig, "sqlstate", ""))
+    return (
+        exc.connection_invalidated
+        or sqlstate.startswith("08")
+        or (isinstance(exc, OperationalError) and sqlstate in {"40001", "40P01", "55P03", "57014"})
+    )
+
+
 async def persist_receipt[T](operation: Callable[[], Awaitable[T]]) -> T:
     async def bounded() -> T:
         for attempt in range(2):
             try:
                 async with asyncio.timeout(5):
                     return await operation()
-            except (TimeoutError, DatabaseTimeout, OperationalError) as exc:
-                if isinstance(exc, OperationalError) and not (
-                    exc.connection_invalidated
-                    or getattr(exc.orig, "sqlstate", "") in {"40001", "40P01", "55P03", "57014"}
-                    or str(getattr(exc.orig, "sqlstate", "")).startswith("08")
-                ):
+            except (TimeoutError, DatabaseTimeout, DBAPIError) as exc:
+                if isinstance(exc, DBAPIError) and not retryable_database_error(exc):
                     raise
                 if attempt == 1:
                     raise TimeoutError from exc
@@ -288,6 +293,7 @@ def _direct_result(data: bytearray, selected_model: str) -> tuple[object, dict[s
     receipt = {
         "model": model,
         "model_identity_basis": "provider_response",
+        "completion_observed": completed,
         "input_tokens": prompt,
         "output_tokens": output,
         "cache_hit_tokens": hit if known else None,
