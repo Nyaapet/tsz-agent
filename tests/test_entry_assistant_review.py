@@ -2,6 +2,7 @@ import asyncio
 import json
 import ssl
 
+import certifi
 import httpcore
 import httpx
 import pytest
@@ -257,9 +258,8 @@ def test_paid_profile_rejects_invalid_bearer_before_reserving(settings, key):
 
 
 def test_direct_tls_cert_file_takes_precedence(settings, monkeypatch):
-    monkeypatch.setenv(
-        "SSL_CERT_FILE", ssl.get_default_verify_paths().cafile or httpx._config.certifi.where()
-    )
+    cafile = certifi.where()
+    monkeypatch.setenv("SSL_CERT_FILE", cafile)
     monkeypatch.setenv("SSL_CERT_DIR", "/unused/direct-ca-directory")
     original = ssl.create_default_context
     requested = []
@@ -272,7 +272,7 @@ def test_direct_tls_cert_file_takes_precedence(settings, monkeypatch):
     gateway._tls_context.cache_clear()
     try:
         assert gateway.entry_assistant_selection(active(settings)) is not None
-        assert requested[0].get("cafile") is not None
+        assert requested[0].get("cafile") == cafile
         assert requested[0].get("capath") is None
     finally:
         gateway._tls_context.cache_clear()
