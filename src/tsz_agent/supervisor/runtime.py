@@ -1,19 +1,29 @@
 """Domain-independent supervisor claims, recovery and per-agent receipts."""
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import DateTime, String, func, select, text
+from sqlalchemy import DateTime, Index, String, func, select, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
 
-from tsz_agent.storage import Base, Conflict, Store
+from tsz_agent.schemas import ModelCallMetrics
+from tsz_agent.storage import (
+    Base,
+    Conflict,
+    Store,
+    new_service_call,
+    settle_service_call_in,
+    settle_unsent_call_in,
+)
 
 ENTRY_ASSISTANT_VERSION = "entry-assistant:"
+_PENDING_DIRECT_FINALIZATION = text("receipts ? '_direct_finalization'")
 
 
 class AdmissionLimit(Exception):
@@ -39,6 +49,13 @@ class Execution[K: str](BaseModel):
 
 class SupervisorRun(Base):
     __tablename__ = "agent_supervisor_runs"
+    __table_args__ = (
+        Index(
+            "ix_agent_supervisor_runs_direct_pending",
+            "id",
+            postgresql_where=_PENDING_DIRECT_FINALIZATION,
+        ),
+    )
     id: Mapped[UUID] = mapped_column(primary_key=True)
     actor: Mapped[UUID] = mapped_column(index=True)
     fingerprint: Mapped[str] = mapped_column(String(64))
@@ -47,6 +64,15 @@ class SupervisorRun(Base):
     deadline: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     view: Mapped[dict[str, Any]] = mapped_column(JSONB)
     receipts: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+def stop_after_failure[K: str](run: SupervisorRun, view: Execution[K]) -> None:
+    if run.version.startswith(ENTRY_ASSISTANT_VERSION) and any(
+        step.state == "failed" for step in view.steps
+    ):
+        for step in view.steps:
+            if step.state == "pending":
+                step.state, step.error = "failed", "earlier_step_failed"
 
 
 async def claim[K: str](
@@ -96,12 +122,15 @@ async def claim[K: str](
             db.add(run)
         elif run.fingerprint != fingerprint or run.version != version:
             raise Conflict("run_scope_changed")
+        if (finalization := run.receipts.get("_direct_finalization")) is not None:
+            await _apply_direct_finish(db, run, finalization)
         view = type(initial).model_validate(run.view)
         for step in view.steps:
             if step.state == "running":
                 if run.deadline and run.deadline > now:
                     return view.model_dump(mode="json"), None, None
                 step.state, step.error = "failed", "result_unknown"
+        stop_after_failure(run, view)
         pending = next((s for s in view.steps if s.state == "pending"), None)
         if pending is None:
             view.done = True
@@ -128,6 +157,155 @@ async def claim[K: str](
         section,
         retry_reason if isinstance(retry_reason, str) else None,
     )
+
+
+async def reserve_paid_call(
+    store: Store,
+    run_id: UUID,
+    section: str,
+    input_bytes: int,
+    max_output_tokens: int,
+    model: str,
+    *,
+    call_id: UUID | None = None,
+) -> UUID | None:
+    async with store.sessions.begin() as db:
+        run = await db.get(SupervisorRun, run_id, with_for_update=True)
+        if (
+            run is None
+            or not run.version.startswith(ENTRY_ASSISTANT_VERSION)
+            or run.deadline is None
+            or run.deadline <= datetime.now(UTC)
+            or not any(
+                step["section"] == section and step["state"] == "running"
+                for step in run.view["steps"]
+            )
+        ):
+            return None
+        previous = run.receipts.get("_direct_budget", {})
+        budget = {
+            "requests": previous.get("requests", 0) + 1,
+            "input_bytes": previous.get("input_bytes", 0) + input_bytes,
+            "max_output_tokens": previous.get("max_output_tokens", 0) + max_output_tokens,
+        }
+        if (
+            budget["requests"] > 16
+            or budget["input_bytes"] > 512 * 1024
+            or budget["max_output_tokens"] > 38_400
+        ):
+            return None
+        call = new_service_call("assistant", model, max_output_tokens)
+        if call_id is not None:
+            call.id = call_id
+        db.add(call)
+        run.receipts = {
+            **run.receipts,
+            "_direct_budget": budget,
+            "_direct_call_ids": [*run.receipts.get("_direct_call_ids", []), str(call.id)],
+        }
+        return call.id
+
+
+async def _apply_direct_finish(
+    db: AsyncSession, run: SupervisorRun, finalization: dict[str, Any]
+) -> None:
+    active = run.receipts.copy()
+    for call_id, receipt in finalization["calls"].items():
+        if call_id not in active.get("_direct_call_ids", []):
+            continue  # The reservation did not commit.
+        if receipt is None:
+            await settle_unsent_call_in(db, UUID(call_id), "assistant")
+            continue
+        input_tokens, output_tokens = receipt.get("input_tokens"), receipt.get("output_tokens")
+        reported_model = receipt.get("model")
+        await settle_service_call_in(
+            db,
+            UUID(call_id),
+            input_tokens,
+            output_tokens,
+            ModelCallMetrics(
+                phase="assistant",
+                outcome="response",
+                duration_ms=receipt["duration_ms"],
+                cache_hit_tokens=receipt.get("cache_hit_tokens"),
+                cache_miss_tokens=receipt.get("cache_miss_tokens"),
+            ),
+            reported_model=reported_model,
+            verify_model=True,
+        )
+        if (input_tokens is None) != (output_tokens is None):
+            active["_direct_partial_usage"] = {
+                **active.get("_direct_partial_usage", {}),
+                call_id: {"input_tokens": input_tokens, "output_tokens": output_tokens},
+            }
+        if reported_model is not None:
+            active["_direct_reported_models"] = {
+                **active.get("_direct_reported_models", {}),
+                call_id: reported_model,
+            }
+    section = finalization["section"]
+    active[section] = {**active[section], **finalization["receipt"], "state": finalization["state"]}
+    active.pop("_direct_finalization", None)
+    run.receipts, run.view, run.deadline = active, finalization["view"], None
+
+
+async def reconcile_direct_finalizations(store: Store) -> None:
+    """Apply durable outcomes even if the caller cannot replay the original draft."""
+    try:
+        async with asyncio.timeout(2):
+            for _ in range(16):
+                async with store.sessions.begin() as db:
+                    run = await db.scalar(
+                        select(SupervisorRun)
+                        .where(_PENDING_DIRECT_FINALIZATION)
+                        .order_by(SupervisorRun.id)
+                        .limit(1)
+                        .with_for_update(skip_locked=True)
+                    )
+                    if run is None:
+                        break
+                    await _apply_direct_finish(db, run, run.receipts["_direct_finalization"])
+    except TimeoutError:
+        # A later ledger read can finish this same journal entry.
+        return
+
+
+async def finish_direct[K: str](
+    store: Store,
+    view: Execution[K],
+    pending: Step[K],
+    receipt: dict[str, Any],
+    calls: dict[str, dict[str, Any] | None],
+) -> dict[str, Any]:
+    async with store.sessions.begin() as db:
+        run = await db.get(SupervisorRun, view.run_id, with_for_update=True)
+        assert run is not None
+        current = type(view).model_validate(run.view)
+        if not any(s.section == pending.section and s.state == "running" for s in current.steps):
+            return current.model_dump(mode="json")
+        stop_after_failure(run, view)
+        view.done = all(s.state in {"completed", "failed"} for s in view.steps)
+        outcome = {
+            "section": pending.section,
+            "state": pending.state,
+            "view": view.stored_view(),
+            "receipt": receipt,
+            "calls": calls,
+        }
+        existing = run.receipts.get("_direct_finalization")
+        if existing is not None and outcome != existing:
+            raise Conflict("direct_settlement_changed")
+        if existing is None:
+            run.receipts = {**run.receipts, "_direct_finalization": outcome}
+    async with store.sessions.begin() as db:
+        run = await db.get(SupervisorRun, view.run_id, with_for_update=True)
+        assert run is not None
+        if (
+            existing := run.receipts.get("_direct_finalization")
+        ) is not None and existing == outcome:
+            await _apply_direct_finish(db, run, existing)
+            return view.model_dump(mode="json")
+        return type(view).model_validate(run.view).model_dump(mode="json")
 
 
 async def finish[K: str](
@@ -158,6 +336,7 @@ async def finish[K: str](
             **run.receipts,
             pending.section: {**previous, **receipt, "state": pending.state},
         }
+        stop_after_failure(run, view)
         view.done = all(s.state in {"completed", "failed"} for s in view.steps)
         run.view = view.stored_view()
         if (

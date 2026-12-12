@@ -75,7 +75,7 @@ async def store() -> AsyncIterator[Store]:
     async with result.sessions.begin() as session:
         await session.execute(
             text(
-                "TRUNCATE agent_lexicon_dictionary_materials, agent_model_setting, agent_model_calls, agent_review_events, agent_review_current, agent_runs"
+                "TRUNCATE agent_example_review_items, agent_example_review_batches, agent_lexicon_dictionary_materials, agent_model_setting, agent_model_calls, agent_review_events, agent_review_current, agent_runs"
             )
         )
     yield result

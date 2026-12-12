@@ -29,7 +29,7 @@
 
 ## 迁移与恢复
 
-- 发布前核对独立数据库名称和当前 Alembic revision。需要升级 schema 时，[发布脚本](publish.sh) 先停止 API 和 worker，再由一次性容器显式执行 Alembic 升级。新版 API 和 worker 启动后检查该版本要求的 revision，当前 head 为 `0011_shared_lexicon_candidates`。[就绪检查](../src/tsz_agent/storage.py)
+- 发布前核对独立数据库名称和当前 Alembic revision。需要升级 schema 时，[发布脚本](publish.sh) 先停止 API 和 worker，再由一次性容器显式执行 Alembic 升级。新版 API 和 worker 启动后检查该版本要求的 revision，当前 head 为 `0012_example_review_v2`。[就绪检查](../src/tsz_agent/storage.py)
 - 同一宿主机同时只允许一个发布事务。部署前再次确认候选和 CI 版本，旧候选退出。
 - 验收要求受保护的 `/readyz` 返回 `ready`，API 和 worker 运行在同一候选镜像且没有发生重启。该门校验启动和数据库就绪，实际模型和 Rust 业务调用按改动范围另行验收。
 - 数据库 revision 未变化时，候选启动失败可恢复已识别的旧镜像。若升级失败或新 schema 下服务启动失败，保留结果供恢复，CD 不自动降级数据库。
@@ -38,6 +38,10 @@
 
 ### 手工回退前核对
 
-`0002` 调用账本、`0003` 缓存与耗时观测、`0004` 价格快照及金额、`0007` 助手账本、`0008_supervisor` 智能词库执行各有数据保护，存在相应记录时会拒绝降级。保留业务回执、账本和历史结果。`0005` 和 `0006` 还会分别拦截仍在排队或运行的 OpenCode 任务与仍在运行的模型探测。候选表和词典资料的丢失范围见[候选迁移说明](../docs/features/lexicon-candidate-reuse/README.md#迁移与验证)。[迁移代码](../migrations/versions)
+`0002` 调用账本、`0003` 缓存与耗时观测、`0004` 价格快照及金额、`0007` 助手账本、`0008_supervisor` 智能词库执行、`0012_example_review_v2` 例句复核证据各有数据保护，存在相应记录时会拒绝降级。保留业务回执、账本和历史结果。`0005` 和 `0006` 还会分别拦截仍在排队或运行的 OpenCode 任务与仍在运行的模型探测。候选表和词典资料的丢失范围见[候选迁移说明](../docs/features/lexicon-candidate-reuse/README.md#迁移与验证)。[迁移代码](../migrations/versions)
+
+手工回退 `0012` 前先关闭 Rust 的直连助手入口，停止 Agent API、worker 和相关调用方，核对无在途写入及回退镜像对应的 Rust 版本。降级事务按批次表、项目表顺序取得排他锁后才检查证据。若有留存记录，保留原 revision 和数据，不为回退清空。启动 `0011` 对应的旧镜像前移除 `TSZ_AGENT_ENTRY_ASSISTANT_MODEL=deepseek-flash`，或恢复目标旧版明确接受的原值；仅关闭 Supervisor 不能绕过旧版启动时的配置校验。回退后分别核对 API 与 worker 就绪，保持直连入口关闭，直到确认配套版本可用。
+
+`0012` 不转换旧待审记录。测试资源清理由运维先用精确 `test_run` 只读列举 `agent_example_review_items` 和 `agent_example_review_batches`，以该范围内的完整 `item_keys` 核对所有批次引用（包括复用项），再从同批批次的 `attempts[].id` 对账到 `agent_model_calls`。同一个外部键可以存在于多个隔离范围，正式记录的 `test_run` 为 `NULL`。先停止该测试批写入；存在活动派发、待结算记录、未知费用或跨批引用时保留记录并报告，不直接删除。清理授权只覆盖已确认由该批独占的项、批次与调用记录；清理后以相同范围和键复查。普通历史/费用账本不按时间窗、profile 或词头删除。
 
 如维护仍启用的旧命题队列，切换或回退 worker 前先处理在途及待重试任务，检查点兼容见[版本和恢复](../docs/integration.md#版本和恢复)。

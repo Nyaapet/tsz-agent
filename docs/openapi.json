@@ -1195,26 +1195,7 @@
         "title": "Example",
         "type": "object"
       },
-      "ExampleReviewInput": {
-        "additionalProperties": false,
-        "properties": {
-          "items": {
-            "items": {
-              "$ref": "#/components/schemas/ExampleReviewItem"
-            },
-            "maxItems": 12,
-            "minItems": 1,
-            "title": "Items",
-            "type": "array"
-          }
-        },
-        "required": [
-          "items"
-        ],
-        "title": "ExampleReviewInput",
-        "type": "object"
-      },
-      "ExampleReviewItem": {
+      "ExampleReviewContent": {
         "additionalProperties": false,
         "properties": {
           "example": {
@@ -1228,12 +1209,6 @@
             "minLength": 1,
             "title": "Headword",
             "type": "string"
-          },
-          "index": {
-            "exclusiveMaximum": 12.0,
-            "minimum": 0.0,
-            "title": "Index",
-            "type": "integer"
           },
           "kind": {
             "enum": [
@@ -1317,12 +1292,57 @@
           }
         },
         "required": [
-          "index",
           "kind",
           "headword",
           "target_locale",
           "medium_locale",
           "example"
+        ],
+        "title": "ExampleReviewContent",
+        "type": "object"
+      },
+      "ExampleReviewInput": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ExampleReviewItem"
+            },
+            "maxItems": 12,
+            "minItems": 1,
+            "title": "Items",
+            "type": "array"
+          },
+          "recover": {
+            "items": {
+              "$ref": "#/components/schemas/RecoverItem"
+            },
+            "maxItems": 12,
+            "title": "Recover",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ExampleReviewInput",
+        "type": "object"
+      },
+      "ExampleReviewItem": {
+        "additionalProperties": false,
+        "properties": {
+          "content": {
+            "$ref": "#/components/schemas/ExampleReviewContent"
+          },
+          "review_key": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Review Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "review_key",
+          "content"
         ],
         "title": "ExampleReviewItem",
         "type": "object"
@@ -1330,51 +1350,56 @@
       "ExampleReviewResult": {
         "additionalProperties": false,
         "properties": {
-          "checks": {
+          "batch_key": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Batch Key",
+            "type": "string"
+          },
+          "items": {
             "items": {
-              "$ref": "#/components/schemas/ExampleVerdict"
+              "$ref": "#/components/schemas/ItemResult"
             },
-            "maxItems": 12,
-            "minItems": 1,
-            "title": "Checks",
+            "title": "Items",
             "type": "array"
           },
-          "model": {
-            "title": "Model",
+          "profile": {
+            "const": "deepseek-api-v1",
+            "title": "Profile",
             "type": "string"
           }
         },
         "required": [
-          "checks",
-          "model"
+          "profile",
+          "batch_key",
+          "items"
         ],
         "title": "ExampleReviewResult",
         "type": "object"
       },
-      "ExampleVerdict": {
+      "ExampleSenseHint": {
         "additionalProperties": false,
         "properties": {
-          "index": {
-            "exclusiveMaximum": 12.0,
+          "example": {
             "minimum": 0.0,
-            "title": "Index",
+            "title": "Example",
             "type": "integer"
           },
-          "verdict": {
-            "enum": [
-              "consistent",
-              "mismatch",
-              "unclear"
-            ],
-            "title": "Verdict",
-            "type": "string"
+          "senses": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 80,
+            "minItems": 1,
+            "title": "Senses",
+            "type": "array"
           }
         },
         "required": [
-          "index",
-          "verdict"
+          "example",
+          "senses"
         ],
-        "title": "ExampleVerdict",
+        "title": "ExampleSenseHint",
         "type": "object"
       },
       "GeneratedQuestion": {
@@ -1583,6 +1608,89 @@
           "materials"
         ],
         "title": "Input",
+        "type": "object"
+      },
+      "ItemResult": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_id": {
+            "anyOf": [
+              {
+                "format": "uuid",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Attempt Id"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          },
+          "recoverable": {
+            "default": false,
+            "title": "Recoverable",
+            "type": "boolean"
+          },
+          "reported_model": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reported Model"
+          },
+          "review_key": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Review Key",
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "not_sent",
+              "dispatching",
+              "unknown",
+              "failed_unbilled",
+              "failed_observed",
+              "succeeded"
+            ],
+            "title": "State",
+            "type": "string"
+          },
+          "verdict": {
+            "anyOf": [
+              {
+                "enum": [
+                  "consistent",
+                  "mismatch",
+                  "unclear"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Verdict"
+          }
+        },
+        "required": [
+          "review_key",
+          "state"
+        ],
+        "title": "ItemResult",
         "type": "object"
       },
       "LexiconCandidate": {
@@ -2971,6 +3079,27 @@
         "title": "QuestionOption",
         "type": "object"
       },
+      "RecoverItem": {
+        "additionalProperties": false,
+        "properties": {
+          "attempt_id": {
+            "format": "uuid",
+            "title": "Attempt Id",
+            "type": "string"
+          },
+          "review_key": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Review Key",
+            "type": "string"
+          }
+        },
+        "required": [
+          "review_key",
+          "attempt_id"
+        ],
+        "title": "RecoverItem",
+        "type": "object"
+      },
       "Relation": {
         "additionalProperties": false,
         "properties": {
@@ -3178,6 +3307,43 @@
           "applied"
         ],
         "title": "ReviewReceipt",
+        "type": "object"
+      },
+      "ReviewStatusInput": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "items": {
+              "pattern": "^[0-9a-f]{64}$",
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "keys"
+        ],
+        "title": "ReviewStatusInput",
+        "type": "object"
+      },
+      "ReviewStatusResult": {
+        "additionalProperties": false,
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ItemResult"
+            },
+            "title": "Items",
+            "type": "array"
+          }
+        },
+        "required": [
+          "items"
+        ],
+        "title": "ReviewStatusResult",
         "type": "object"
       },
       "RunModelMetrics": {
@@ -3455,6 +3621,14 @@
                 "type": "null"
               }
             ]
+          },
+          "example_sense_hints": {
+            "items": {
+              "$ref": "#/components/schemas/ExampleSenseHint"
+            },
+            "maxItems": 50,
+            "title": "Example Sense Hints",
+            "type": "array"
           },
           "examples": {
             "items": {
@@ -12878,9 +13052,21 @@
         "summary": "Dictionary Reference"
       }
     },
-    "/v2/lexicon/entry-assistant/advance": {
+    "/v2/lexicon/entry-assistant/direct/advance": {
       "post": {
-        "operationId": "advance_entry_assistant_v2_lexicon_entry_assistant_advance_post",
+        "operationId": "advance_entry_assistant_v2_lexicon_entry_assistant_direct_advance_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-TSZ-Entry-Assistant-Profile",
+            "required": true,
+            "schema": {
+              "const": "deepseek-api-v1",
+              "title": "X-Tsz-Entry-Assistant-Profile",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -12900,7 +13086,16 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "X-TSZ-Entry-Assistant-Profile": {
+                "description": "Profile used to execute the request.",
+                "schema": {
+                  "const": "deepseek-api-v1",
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "content": {
@@ -13157,9 +13352,48 @@
         "summary": "Advance Entry Assistant"
       }
     },
-    "/v2/lexicon/entry-assistant/review-examples": {
+    "/v2/lexicon/entry-assistant/direct/review-examples-v2": {
       "post": {
-        "operationId": "review_examples_v2_lexicon_entry_assistant_review_examples_post",
+        "operationId": "review_examples_v2_lexicon_entry_assistant_direct_review_examples_v2_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-TSZ-Review-Batch",
+            "required": true,
+            "schema": {
+              "pattern": "^[0-9a-f]{64}$",
+              "title": "X-Tsz-Review-Batch",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-TSZ-Entry-Assistant-Profile",
+            "required": true,
+            "schema": {
+              "const": "deepseek-api-v1",
+              "title": "X-Tsz-Entry-Assistant-Profile",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-TSZ-Test-Run",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z0-9][a-z0-9_-]{7,79}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tsz-Test-Run"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -13179,7 +13413,16 @@
                 }
               }
             },
-            "description": "Successful Response"
+            "description": "Successful Response",
+            "headers": {
+              "X-TSZ-Entry-Assistant-Profile": {
+                "description": "Profile used to execute the request.",
+                "schema": {
+                  "const": "deepseek-api-v1",
+                  "type": "string"
+                }
+              }
+            }
           },
           "401": {
             "content": {
@@ -13434,6 +13677,323 @@
           }
         ],
         "summary": "Review Examples"
+      }
+    },
+    "/v2/lexicon/entry-assistant/direct/review-status-v2": {
+      "post": {
+        "operationId": "review_status_v2_lexicon_entry_assistant_direct_review_status_v2_post",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "X-TSZ-Entry-Assistant-Profile",
+            "required": true,
+            "schema": {
+              "const": "deepseek-api-v1",
+              "title": "X-Tsz-Entry-Assistant-Profile",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "X-TSZ-Test-Run",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "pattern": "^[a-z0-9][a-z0-9_-]{7,79}$",
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "X-Tsz-Test-Run"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewStatusInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewStatusResult"
+                }
+              }
+            },
+            "description": "Successful Response",
+            "headers": {
+              "X-TSZ-Entry-Assistant-Profile": {
+                "description": "Profile used to execute the request.",
+                "schema": {
+                  "const": "deepseek-api-v1",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Review Status"
       }
     },
     "/v2/lexicon/refresh": {

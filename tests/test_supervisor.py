@@ -6,13 +6,14 @@ from uuid import uuid4
 
 import httpx
 import pytest
+from openai import AsyncOpenAI
 from pydantic import SecretStr
-from sqlalchemy import delete, text, update
+from sqlalchemy import delete, select, text, update
+from sqlalchemy.exc import OperationalError
 
 from tsz_agent.app import create_app
 from tsz_agent.clients.tsz import TaskError
-from tsz_agent.models import opencode
-from tsz_agent.storage import Conflict
+from tsz_agent.storage import Conflict, ModelCall
 from tsz_agent.supervisor import candidates, dictionary_materials
 from tsz_agent.supervisor import workflow as runtime
 from tsz_agent.supervisor.dictionary_sources.cambridge import CambridgeEntry
@@ -57,123 +58,299 @@ def request(sections):
 
 
 @pytest.mark.parametrize(
-    "provider_case", ["valid", "mismatch", "unavailable", "bad_caps", "bad_output"]
+    "case",
+    [
+        "preparation",
+        "tracked_reservation_cancelled",
+        "proxy_502",
+        "empty_usage",
+        "empty_choices",
+        "settlement_timeout",
+        "transient_database_error",
+        "nul_output",
+    ],
 )
+async def test_direct_generation_keeps_dispatch_evidence(store, settings, monkeypatch, case):
+    from test_example_review_v2 import active
+
+    settings = active(settings)
+    selection = runtime.gateway.entry_assistant_selection(settings)
+    body = request(["translations"])
+    body.scope.examples = ["See you tomorrow."]
+    if case != "preparation":
+        body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    provider_calls = 0
+
+    async def timed_out(*args, **kwargs):
+        raise TimeoutError
+
+    reserve = runtime.runtime.reserve_paid_call
+    settle = runtime.runtime.settle_service_call_in
+
+    async def cancelled_reserve(*args, **kwargs):
+        assert await reserve(*args, **kwargs) is not None
+        raise asyncio.CancelledError
+
+    async def failed_settlement(*args, **kwargs):
+        monkeypatch.setattr(runtime.runtime, "settle_service_call_in", settle)
+        if case == "transient_database_error":
+            raise OperationalError(None, None, OSError(), connection_invalidated=True)
+        raise TimeoutError
+
+    def provider(_):
+        nonlocal provider_calls
+        provider_calls += 1
+        if case == "proxy_502":
+            return httpx.Response(502)
+        if case == "empty_usage":
+            return httpx.Response(200, json={"error": "upstream failure", "usage": {}})
+        if case == "empty_choices":
+            return httpx.Response(200, json={"model": "deepseek-flash", "choices": []})
+        text = "明天\x00见。" if case == "nul_output" else "明天见。"
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-flash",
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": json.dumps({"items": [{"example": 0, "text": text}]})
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 4, "completion_tokens": 2},
+            },
+        )
+
+    monkeypatch.setattr(
+        runtime.gateway,
+        "_direct_http",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    )
+    if case == "preparation":
+        monkeypatch.setattr(dictionary_materials, "resolve", timed_out)
+    elif case == "tracked_reservation_cancelled":
+        monkeypatch.setattr(runtime.runtime, "reserve_paid_call", cancelled_reserve)
+    elif case in {"settlement_timeout", "transient_database_error"}:
+        monkeypatch.setattr(runtime.runtime, "settle_service_call_in", failed_settlement)
+
+    if case == "tracked_reservation_cancelled":
+        with pytest.raises(asyncio.CancelledError):
+            await runtime.advance(store, settings, body, entry_model=selection)
+    else:
+        await runtime.advance(store, settings, body, entry_model=selection)
+    replay = await runtime.advance(store, settings, body, entry_model=selection)
+    async with store.sessions() as db:
+        bills = (await db.scalars(select(ModelCall))).all()
+    if case == "preparation":
+        assert replay.steps[0].error == "provider_error"
+        assert not bills and not provider_calls
+    elif case == "tracked_reservation_cancelled":
+        assert len(bills) == 1 and bills[0].estimated_cost_cny == 0
+        assert not provider_calls and replay.steps[0].error != "result_unknown"
+    elif case in {"proxy_502", "empty_usage", "empty_choices"}:
+        assert replay.steps[0].error == "result_unknown"
+        assert len(bills) == provider_calls == 1 and bills[0].estimated_cost_cny is None
+        assert bills[0].metrics is None
+    elif case == "nul_output":
+        assert replay.steps[0].error == "invalid_output"
+        assert not replay.proposals.translations and len(bills) == provider_calls == 1
+        assert (bills[0].input_tokens, bills[0].output_tokens) == (4, 2)
+    else:
+        assert replay.steps[0].state == "completed"
+        assert replay.proposals.translations[0].text == "明天见。"
+        assert len(bills) == provider_calls == 1
+        assert (bills[0].input_tokens, bills[0].output_tokens) == (4, 2)
+
+
+@pytest.mark.parametrize(
+    "ledger_path", ["/v1/model-calls", "/v1/model-costs", "/v1/model-costs/overview"]
+)
+async def test_generation_settlement_recovers_from_ledger_without_replaying_run(
+    store, settings, monkeypatch, ledger_path
+):
+    from test_example_review_v2 import active
+
+    settings = active(settings)
+    body = request(["translations"])
+    body.scope.examples = ["See you tomorrow."]
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    calls = 0
+
+    def provider(_):
+        nonlocal calls
+        calls += 1
+        return httpx.Response(
+            200,
+            json={
+                "model": "deepseek-flash",
+                "usage": {"prompt_tokens": 31, "completion_tokens": 7},
+                "choices": [
+                    {
+                        "finish_reason": "stop",
+                        "message": {
+                            "content": '{"items":[{"example":0,"text":"明天见。"}]}',
+                        },
+                    }
+                ],
+            },
+        )
+
+    async def bill_locked(*args, **kwargs):
+        raise TimeoutError
+
+    monkeypatch.setattr(
+        runtime.gateway,
+        "_direct_http",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    )
+    headers = {
+        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
+        "X-TSZ-Entry-Assistant-Profile": "deepseek-api-v1",
+        "X-TSZ-Ledger-Version": "2",
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(create_app(settings, store)),
+        base_url="http://agent.test",
+        headers=headers,
+    ) as client:
+        with monkeypatch.context() as failing:
+            failing.setattr(runtime.runtime, "settle_service_call_in", bill_locked)
+            response = await client.post(
+                "/v2/lexicon/entry-assistant/direct/advance", json=body.model_dump(mode="json")
+            )
+            assert response.status_code == 503
+        async with store.sessions.begin() as db:
+            run = await db.get(SupervisorRun, body.scope.run_id, with_for_update=True)
+            assert "_direct_finalization" in run.receipts
+            bill = (await db.scalars(select(ModelCall))).one()
+            call_id = bill.id
+            assert bill.metrics is None
+            # A ledger reader must not wait behind the current run owner.
+            assert (await asyncio.wait_for(client.get(ledger_path), 1)).status_code == 200
+        assert (await client.get(ledger_path)).status_code == 200
+        assert (await client.get(ledger_path)).status_code == 200
+    async with store.sessions() as db:
+        bill = (await db.scalars(select(ModelCall))).one()
+        assert (bill.id, bill.input_tokens, bill.output_tokens) == (call_id, 31, 7)
+        run = await db.get(SupervisorRun, body.scope.run_id)
+        assert "_direct_finalization" not in run.receipts
+        assert run.view["done"] and run.view["proposals"]["translations"][0]["text"] == "明天见。"
+    assert calls == 1
+
+
+@pytest.mark.parametrize("provider_case", ["valid", "mismatch", "unavailable"])
 async def test_entry_assistant_fixed_model_does_not_reuse_legacy_candidates(
     store, settings, monkeypatch, provider_case
 ):
     settings = settings.model_copy(
         update={
             "supervisor_enabled": True,
-            "deepseek_api_key": SecretStr("legacy-fixture"),
-            "entry_assistant_model": "deepseek-v4.1-flash-free",
+            "deepseek_api_key": SecretStr("test-provider"),
+            "entry_assistant_model": "deepseek-flash",
         }
     )
     body = request(["grammar"])
     body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
-    model = {"providerID": "opencode", "id": "deepseek-v4.1-flash-free", "variant": "default"}
-    sessions = []
+    calls = []
 
-    async def legacy_complete(*args, **kwargs):
-        return {"items": [{"pos": "noun", "pattern": "tomorrow morning"}]}, {
-            "model": "deepseek-flash"
-        }
+    def provider(req):
+        calls.append(req)
+        assert json.loads(req.content)["model"] == "deepseek-flash"
+        valid = len(calls) == 1 or provider_case == "valid"
+        if len(calls) == 2 and provider_case == "unavailable":
+            return httpx.Response(503)
+        return httpx.Response(
+            200,
+            json={
+                "id": "mock-completion",
+                "object": "chat.completion",
+                "created": 0,
+                "model": "deepseek-flash" if valid else "wrong-model",
+                "choices": [
+                    {
+                        "index": 0,
+                        "finish_reason": "stop",
+                        "message": {
+                            "role": "assistant",
+                            "content": json.dumps(
+                                {
+                                    "items": [
+                                        {
+                                            "pos": "noun",
+                                            "pattern": "tomorrow morning"
+                                            if len(calls) == 1
+                                            else "tomorrow afternoon",
+                                        }
+                                    ]
+                                }
+                            ),
+                        },
+                    }
+                ],
+                "usage": {"prompt_tokens": 80, "completion_tokens": 12, "total_tokens": 92},
+            },
+        )
 
-    def native(req):
-        path = req.url.path
-        if req.method == "GET" and path == "/api/info":
-            return httpx.Response(200, json={"version": "2.1.4"})
-        if req.method == "GET" and path == "/api/plugin":
-            return httpx.Response(
-                200, json={"data": [{"id": opencode.BUDGET_PLUGIN, "state": {"status": "active"}}]}
-            )
-        if req.method == "GET" and path == "/api/model":
-            capabilities = (
-                None
-                if provider_case == "bad_caps"
-                else {"output": None if provider_case == "bad_output" else ["text"]}
-            )
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        {
-                            "providerID": "opencode",
-                            "id": "deepseek-v4.1-flash-free",
-                            "enabled": provider_case != "unavailable",
-                            "capabilities": capabilities,
-                        }
-                    ]
-                },
-            )
-        if req.method == "POST" and path == "/api/session":
-            payload = json.loads(req.content)
-            assert payload["model"] == model
-            assert payload["metadata"]["tszAgent"]["maxOutputTokens"] == 2400
-            sessions.append("create")
-            return httpx.Response(200, json={"data": {**payload, "id": "ses_b0test"}})
-        if req.method == "POST" and path == "/api/session/ses_b0test/generate":
-            data = {"text": '{"items":[{"pos":"noun","pattern":"tomorrow afternoon"}]}'}
-            if provider_case == "mismatch":
-                data["model"] = {"providerID": "opencode", "id": "wrong-model"}
-            return httpx.Response(200, json={"data": data})
-        if req.method == "DELETE" and path == "/api/session/ses_b0test":
-            sessions.append("delete")
-            return httpx.Response(204)
-        pytest.fail(f"unexpected gateway route: {req.method} {path}")
-
-    monkeypatch.setattr(runtime.gateway, "complete", legacy_complete)
     monkeypatch.setattr(
-        opencode,
-        "client",
-        lambda _: httpx.AsyncClient(
-            transport=httpx.MockTransport(native), base_url="https://fixture.invalid"
+        runtime.gateway,
+        "AsyncOpenAI",
+        lambda **kwargs: AsyncOpenAI(
+            **kwargs, http_client=httpx.AsyncClient(transport=httpx.MockTransport(provider))
         ),
     )
-    app = create_app(settings)
+    monkeypatch.setattr(
+        runtime.gateway,
+        "_direct_http",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider)),
+    )
     headers = {
         "Authorization": "Bearer " + settings.api_token.get_secret_value(),
         "x-tsz-next-shared-candidates": "v1",
+        "x-tsz-entry-assistant-profile": "deepseek-api-v1",
     }
+    app = create_app(settings)
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(app), base_url="http://agent.test", headers=headers
     ) as client:
         legacy = await client.post("/v2/lexicon/advance", json=body.model_dump(mode="json"))
-        assert (
-            legacy.status_code == 200
-            and legacy.json()["proposals"]["grammar"][0]["pattern"] == "tomorrow morning"
-        )
+        assert legacy.status_code == 200, legacy.text
+        assert legacy.json()["proposals"]["grammar"][0]["pattern"] == "tomorrow morning"
         new_body = body.model_copy(deep=True)
         new_body.scope.run_id = uuid4()
-        pinned = await client.post(
+        retired = await client.post(
             "/v2/lexicon/entry-assistant/advance", json=new_body.model_dump(mode="json")
         )
+        assert retired.status_code == 503
+        assert len(calls) == 1
+        path = "/v2/lexicon/entry-assistant/direct/advance"
+        pinned = await client.post(path, json=new_body.model_dump(mode="json"))
         assert pinned.status_code == 200, pinned.text
+        assert pinned.headers["x-tsz-entry-assistant-profile"] == "deepseek-api-v1"
         if provider_case == "valid":
             assert pinned.json()["proposals"]["grammar"][0]["pattern"] == "tomorrow afternoon"
         else:
             assert pinned.json()["proposals"]["grammar"] == []
-            assert pinned.json()["steps"] == [
-                {"section": "grammar", "state": "failed", "error": "provider_error"}
-            ]
-        replay = await client.post(
-            "/v2/lexicon/entry-assistant/advance", json=new_body.model_dump(mode="json")
-        )
+            assert pinned.json()["steps"][0]["state"] == "failed"
+        replay = await client.post(path, json=new_body.model_dump(mode="json"))
         assert replay.json() == pinned.json()
         incompatible = await client.post(
             "/v2/lexicon/advance", json=new_body.model_dump(mode="json")
         )
         assert incompatible.status_code == 409
-    assert sessions == (["create", "delete"] if provider_case in {"valid", "mismatch"} else [])
+    assert len(calls) == 2
     async with store.sessions() as db:
         run = await db.get(SupervisorRun, new_body.scope.run_id)
-        assert run.receipts["grammar"]["model"] == "opencode/opencode/deepseek-v4.1-flash-free"
+        assert run.receipts["_direct_budget"]["requests"] == 1
+        calls_in_ledger = (await db.scalars(select(ModelCall))).all()
+        assert len(calls_in_ledger) == 1
+        assert calls_in_ledger[0].reserved_output_tokens == 2400
         if provider_case == "valid":
-            assert run.receipts["grammar"]["model_identity_basis"] == "opencode_session"
-            assert run.receipts["grammar"]["input_tokens"] is None
-        else:
-            code = "opencode_model_mismatch" if provider_case == "mismatch" else "model_unavailable"
-            assert run.receipts["grammar"]["failure_code"] == code
+            assert calls_in_ledger[0].input_tokens == 80
+        if provider_case == "valid":
+            assert run.receipts["grammar"]["model_identity_basis"] == "provider_response"
+            assert run.receipts["grammar"]["input_tokens"] == 80
 
 
 async def test_entry_assistant_has_separate_admission_from_legacy_board(
@@ -184,7 +361,7 @@ async def test_entry_assistant_has_separate_admission_from_legacy_board(
             "supervisor_enabled": True,
             "supervisor_run_limit": 1,
             "deepseek_api_key": SecretStr("legacy-fixture"),
-            "entry_assistant_model": "deepseek-v4.1-flash-free",
+            "entry_assistant_model": "deepseek-flash",
         }
     )
 
@@ -194,8 +371,11 @@ async def test_entry_assistant_has_separate_admission_from_legacy_board(
     monkeypatch.setattr(runtime, "infer", infer)
     body = request(["grammar"])
     body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
-    urls = ["/v2/lexicon/entry-assistant/advance", "/v2/lexicon/advance"]
-    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    urls = ["/v2/lexicon/entry-assistant/direct/advance", "/v2/lexicon/advance"]
+    headers = {
+        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
+        "X-TSZ-Entry-Assistant-Profile": "deepseek-api-v1",
+    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(create_app(settings)),
         base_url="http://agent.test",
@@ -211,7 +391,11 @@ async def test_entry_assistant_carries_the_other_region_and_grammar_into_definit
     store, settings, monkeypatch
 ):
     settings = settings.model_copy(
-        update={"supervisor_enabled": True, "entry_assistant_model": "deepseek-v4.1-flash-free"}
+        update={
+            "supervisor_enabled": True,
+            "entry_assistant_model": "deepseek-flash",
+            "deepseek_api_key": SecretStr("test-provider"),
+        }
     )
     body = request(["forms", "grammar", "definitions"])
     body.scope.headword = "centre"
@@ -256,7 +440,10 @@ async def test_entry_assistant_carries_the_other_region_and_grammar_into_definit
         return {"items": [definition]}, {}
 
     monkeypatch.setattr(runtime.gateway, "complete_entry_assistant", complete)
-    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    headers = {
+        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
+        "X-TSZ-Entry-Assistant-Profile": "deepseek-api-v1",
+    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(create_app(settings)),
         base_url="http://agent.test",
@@ -264,7 +451,7 @@ async def test_entry_assistant_carries_the_other_region_and_grammar_into_definit
     ) as client:
         for _ in range(3):
             response = await client.post(
-                "/v2/lexicon/entry-assistant/advance", json=body.model_dump(mode="json")
+                "/v2/lexicon/entry-assistant/direct/advance", json=body.model_dump(mode="json")
             )
             assert response.status_code == 200, response.text
     final = response.json()
@@ -289,7 +476,7 @@ async def test_entry_assistant_translation_after_example_generation(
         update={
             "supervisor_enabled": True,
             "deepseek_api_key": SecretStr("legacy-fixture"),
-            "entry_assistant_model": "deepseek-v4.1-flash-free",
+            "entry_assistant_model": "deepseek-flash",
         }
     )
     body = request(["examples", "translations"])
@@ -310,8 +497,11 @@ async def test_entry_assistant_translation_after_example_generation(
 
     monkeypatch.setattr(runtime.gateway, "complete_entry_assistant", complete)
     monkeypatch.setattr(runtime.gateway, "complete", complete)
-    path = "/v2/lexicon/entry-assistant/advance" if assistant else "/v2/lexicon/advance"
-    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    path = "/v2/lexicon/entry-assistant/direct/advance" if assistant else "/v2/lexicon/advance"
+    headers = {
+        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
+        "X-TSZ-Entry-Assistant-Profile": "deepseek-api-v1",
+    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(create_app(settings)),
         base_url="http://agent.test",
@@ -336,190 +526,188 @@ async def test_entry_assistant_translation_after_example_generation(
         assert calls == [[]]
 
 
-@pytest.mark.parametrize(
-    ("failure", "recovers", "expected_example_calls"),
-    [
-        ("model_response_empty", True, 2),
-        ("model_response_empty", False, 2),
-        ("opencode_unavailable", False, 1),
-    ],
-    ids=["retry-only-empty-board", "empty-retry-exhausted", "do-not-retry-transport-error"],
-)
-async def test_entry_assistant_retries_empty_board_without_rerunning_success(
-    store, settings, monkeypatch, failure, recovers, expected_example_calls
-):
-    settings = settings.model_copy(
-        update={"supervisor_enabled": True, "entry_assistant_model": "deepseek-v4.1-flash-free"}
+async def test_translation_context_keeps_only_linked_senses_and_original_indexes(settings):
+    from tsz_agent.supervisor.lexicon import Example
+
+    body = request(["translations"])
+    body.scope.examples = ["She likes bass.", "She likes bass."]
+    body.scope.senses = [
+        SenseContext(pos="noun", gloss="低音"),
+        SenseContext(pos="noun", gloss="鲈鱼"),
+        SenseContext(pos="noun", gloss="无关词义"),
+    ]
+    scope = body.scope.model_dump(mode="json")
+    scope["example_sense_hints"] = [{"example": 0, "senses": [0]}, {"example": 1, "senses": [1]}]
+    parsed = Scope.model_validate(scope)
+    view = View(
+        run_id=parsed.run_id,
+        base_revision=parsed.base_revision,
+        snapshot_id=parsed.snapshot_id,
+        done=False,
+        steps=[],
+        proposals=Proposals(examples=[Example(sense=1, text="He cooked bass.", level="A1")]),
+        sources=[],
     )
-    body = request(["senses", "examples", "translations"])
+    observed = None
+
+    async def complete(_, instruction, context, **kwargs):
+        nonlocal observed
+        observed = context
+        return {
+            "items": [{"example": i, "text": "译文"} for i, _ in enumerate(context["examples"])]
+        }, {}
+
+    await runtime.infer(
+        settings, parsed, "translations", view, complete=complete, entry_assistant=True
+    )
+    assert observed["examples"] == ["She likes bass.", "She likes bass.", "He cooked bass."]
+    assert observed["example_senses"] == {0: [0], 1: [1], 2: [1]}
+    assert observed["senses"] == [
+        {"pos": "noun", "gloss": "低音"},
+        {"pos": "noun", "gloss": "鲈鱼"},
+    ]
+    assert not {"catalog", "existing_senses", "entry_pos", "sources"}.intersection(observed)
+    assert "example_sense_hints" not in body.scope.model_dump(mode="json")
+
+
+async def test_long_translation_fits_without_form_catalog(settings):
+    body = request(["translations"])
+    body.scope.examples = ["词" * 500] * 24
+    body.scope.catalog = {f"pos-{i}": ["base", *["x" * 80] * 10] for i in range(40)}
+    view = View(
+        run_id=body.scope.run_id,
+        base_revision=body.scope.base_revision,
+        snapshot_id=body.scope.snapshot_id,
+        done=False,
+        steps=[],
+        proposals=Proposals(),
+        sources=[],
+    )
+
+    async def complete(_, instruction, context, **kwargs):
+        assert context["examples"] == body.scope.examples
+        assert runtime.gateway.entry_assistant_input_size(instruction, context) <= 65536
+        return {
+            "items": [{"example": i, "text": "译文"} for i, _ in enumerate(context["examples"])]
+        }, {}
+
+    await runtime.infer(
+        settings, body.scope, "translations", view, complete=complete, entry_assistant=True
+    )
+
+
+@pytest.mark.parametrize("complete", [True, False])
+async def test_direct_translation_batches_cover_every_example(
+    store, settings, monkeypatch, complete
+):
+    from test_example_review_v2 import active
+
+    settings = active(settings)
+    body = request(["translations"])
+    body.scope.examples = [f"Sample {i}." for i in range(25)]
+    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
+    seen = []
+
+    async def model(_, __, context, **kwargs):
+        seen.append(context["examples"])
+        rows = [{"example": i, "text": f"译文 {example}"} for i, example in enumerate(seen[-1])]
+        return {"items": rows if complete or len(seen) == 1 else []}, {
+            "input_tokens": 3,
+            "output_tokens": 2,
+        }
+
+    monkeypatch.setattr(runtime.gateway, "complete_entry_assistant", model)
+    result = await runtime.advance(
+        store, settings, body, entry_model=runtime.gateway.entry_assistant_selection(settings)
+    )
+    assert list(map(len, seen)) == [24, 1]
+    if complete:
+        assert result.steps[0].state == "completed"
+        assert [row.example for row in result.proposals.translations] == list(range(25))
+        assert result.proposals.translations[24].text == "译文 Sample 24."
+    else:
+        assert result.steps[0].error == "invalid_output"
+        assert not result.proposals.translations
+    async with store.sessions() as db:
+        bills = (await db.scalars(select(ModelCall))).all()
+        assert len(bills) == 2 and all(row.input_tokens == 3 for row in bills)
+
+
+async def test_direct_entry_assistant_does_not_retry_empty_board(store, settings, monkeypatch):
+    settings = settings.model_copy(
+        update={
+            "supervisor_enabled": True,
+            "entry_assistant_model": "deepseek-flash",
+            "deepseek_api_key": SecretStr("test-provider"),
+        }
+    )
+    body = request(["grammar"])
     body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
     calls = []
-    sense = {"pos": "noun", "gloss": "次日", "level": "A1"}
-    example = {"sense": 0, "text": "See you tomorrow.", "level": "A1"}
 
-    async def infer(_settings, _scope, section, view, **_kwargs):
-        calls.append(section)
-        if section == "senses":
-            return {"items": [sense]}, {}
-        if section == "examples":
-            assert [row.model_dump() for row in view.proposals.senses] == [sense]
-            if calls.count(section) == 1 or not recovers:
-                raise TaskError(failure)
-            return {"items": [example]}, {}
-        assert section == "translations"
-        assert [row.model_dump() for row in view.proposals.examples] == [example]
-        return {"items": [{"example": 0, "text": "明天见。"}]}, {}
+    async def missing(*args, **kwargs):
+        calls.append(1)
+        raise TaskError("model_response_empty")
 
-    monkeypatch.setattr(runtime, "infer", infer)
-    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
-
-    async def advance():
-        # A fresh API instance reads the retry state and candidates from PostgreSQL.
-        async with httpx.AsyncClient(
-            transport=httpx.ASGITransport(create_app(settings)),
-            base_url="http://agent.test",
-            headers=headers,
-        ) as client:
-            response = await client.post(
-                "/v2/lexicon/entry-assistant/advance", json=body.model_dump(mode="json")
-            )
-            assert response.status_code == 200, response.text
-            return response.json()
-
-    await advance()
-    after_empty = await advance()
-    assert after_empty["proposals"]["senses"] == [sense]
-    assert after_empty["steps"][1]["state"] == (
-        "pending" if failure == "model_response_empty" else "failed"
-    )
-    assert not after_empty["done"]
-    for _ in range(expected_example_calls):
-        final = await advance()
-    assert final["done"] and final["proposals"]["senses"] == [sense]
-    assert [row["state"] for row in final["steps"]] == [
-        "completed",
-        "completed" if recovers else "failed",
-        "completed",
-    ]
-    assert final["proposals"]["translations"] == (
-        [{"example": 0, "text": "明天见。"}] if recovers else []
-    )
-    assert await advance() == final
-    assert calls == [
-        "senses",
-        *(["examples"] * expected_example_calls),
-        *(["translations"] if recovers else []),
-    ]
-
-
-@pytest.mark.parametrize(
-    ("board", "offers_low", "expected_variants"),
-    [
-        ("equivalents", True, ["default", "default", "low"]),
-        ("relations", True, ["default", "default", "low"]),
-        ("relations", False, ["default", "default"]),
-        ("grammar", True, ["default", "default", "default"]),
-    ],
-    ids=["equivalents-low", "relations-low", "missing-low-fails-closed", "other-board-default"],
-)
-async def test_entry_assistant_binds_low_only_when_retrying_selected_empty_board(
-    store, settings, monkeypatch, board, offers_low, expected_variants
-):
-    settings = settings.model_copy(
-        update={"supervisor_enabled": True, "entry_assistant_model": "deepseek-v4.1-flash-free"}
-    )
-    body = request(["senses", board])
-    body.materials = [Material(source="有道", locator="", excerpt="", status="no_match")]
-    sense = {"pos": "noun", "gloss": "次日", "level": "A1"}
-    variants = []
-    prompts = []
-    removed = []
-
-    def native(req):
-        if req.method == "GET" and req.url.path == "/api/model":
-            return httpx.Response(
-                200,
-                json={
-                    "data": [
-                        {
-                            "providerID": "opencode",
-                            "id": "deepseek-v4.1-flash-free",
-                            "enabled": True,
-                            "capabilities": {"output": ["text"]},
-                            "variants": [{"id": "low"}] if offers_low else [],
-                        }
-                    ]
-                },
-            )
-        if req.method == "GET" and req.url.path == "/api/info":
-            return httpx.Response(200, json={"version": "2.1.4"})
-        if req.method == "GET" and req.url.path == "/api/plugin":
-            return httpx.Response(
-                200, json={"data": [{"id": opencode.BUDGET_PLUGIN, "state": {"status": "active"}}]}
-            )
-        if req.method == "POST" and req.url.path == "/api/session":
-            payload = json.loads(req.content)
-            assert payload["model"]["providerID"] == "opencode"
-            assert payload["model"]["id"] == "deepseek-v4.1-flash-free"
-            assert payload["metadata"]["tszAgent"]["maxOutputTokens"] == 2400
-            variants.append(payload["model"]["variant"])
-            return httpx.Response(200, json={"data": {**payload, "id": f"ses_test{len(variants)}"}})
-        if req.method == "POST" and req.url.path.endswith("/generate"):
-            prompts.append(json.loads(req.content)["prompt"])
-            text = {1: json.dumps({"items": [sense]}), 2: "", 3: '{"items":[]}'}[len(prompts)]
-            return httpx.Response(200, json={"data": {"text": text}})
-        if req.method == "DELETE":
-            removed.append(req.url.path.rsplit("/", 1)[1])
-            return httpx.Response(204)
-        pytest.fail(f"unexpected OpenCode request: {req.method} {req.url.path}")
-
-    monkeypatch.setattr(
-        opencode,
-        "client",
-        lambda _: httpx.AsyncClient(
-            transport=httpx.MockTransport(native), base_url="http://127.0.0.1"
-        ),
-    )
+    monkeypatch.setattr(runtime.gateway, "complete_entry_assistant", missing)
+    headers = {
+        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
+        "X-TSZ-Entry-Assistant-Profile": "deepseek-api-v1",
+    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(create_app(settings)),
         base_url="http://agent.test",
-        headers={"Authorization": "Bearer " + settings.api_token.get_secret_value()},
+        headers=headers,
     ) as client:
-        for _ in range(3):
-            response = await client.post(
-                "/v2/lexicon/entry-assistant/advance", json=body.model_dump(mode="json")
-            )
-            assert response.status_code == 200, response.text
-        result = response.json()
-    assert result["done"]
-    assert result["proposals"]["senses"] == [sense]
-    assert result["steps"][1]["state"] == ("completed" if offers_low else "failed")
-    assert variants == expected_variants
-    assert len(removed) == len(prompts) == len(variants)
-    if offers_low:
-        assert prompts[1] == prompts[2]
-    async with store.sessions() as db:
-        record = await db.get(SupervisorRun, body.scope.run_id)
-        assert record.receipts[board]["retry_reason"] == "model_response_empty"
-        assert record.receipts[board]["model_variant"] == (
-            "default" if board == "grammar" else "low"
-        )
-        if not offers_low:
-            assert record.receipts[board]["failure_code"] == "opencode_variant_unavailable"
+        path = "/v2/lexicon/entry-assistant/direct/advance"
+        result = await client.post(path, json=body.model_dump(mode="json"))
+        assert result.status_code == 200, result.text
+        assert result.json()["steps"][0]["state"] == "failed"
+        replay = await client.post(path, json=body.model_dump(mode="json"))
+        assert replay.json() == result.json()
+    assert calls == [1]
+
+
+async def test_large_word_direct_forms_omits_unrelated_context_but_keeps_catalog(settings):
+    body = request(["forms"])
+    body.scope.senses = [SenseContext(pos="noun", gloss="词" * 500) for _ in range(45)]
+    view = View(
+        run_id=body.scope.run_id,
+        base_revision=2,
+        snapshot_id=body.scope.snapshot_id,
+        done=False,
+        steps=[],
+        proposals=Proposals(),
+        sources=[],
+    )
+
+    async def complete(config, instruction, context):
+        assert "existing_senses" not in context and "examples" not in context
+        assert context["catalog"] == {"noun": ["base"]}
+        assert runtime.gateway.entry_assistant_input_size(instruction, context) < 64 * 1024
+        return {"items": []}, {}
+
+    await runtime.infer(
+        settings, body.scope, "forms", view, complete=complete, entry_assistant=True
+    )
 
 
 async def test_entry_assistant_model_path_is_disabled_by_default(settings):
     settings = settings.model_copy(
         update={"supervisor_enabled": True, "deepseek_api_key": SecretStr("legacy-fixture")}
     )
-    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
+    headers = {
+        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
+        "X-TSZ-Entry-Assistant-Profile": "deepseek-api-v1",
+    }
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(create_app(settings)),
         base_url="http://agent.test",
         headers=headers,
     ) as client:
         blocked = await client.post(
-            "/v2/lexicon/entry-assistant/advance", json=request(["grammar"]).model_dump(mode="json")
+            "/v2/lexicon/entry-assistant/direct/advance",
+            json=request(["grammar"]).model_dump(mode="json"),
         )
         assert blocked.status_code == 503
         assert blocked.json()["code"] == "entry_assistant_model_unavailable"
