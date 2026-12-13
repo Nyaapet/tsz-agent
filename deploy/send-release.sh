@@ -23,7 +23,7 @@ cleanup() {
   if [[ -n "$remote_stage" ]]; then
     if [[ "$started" == false ]]; then
       ssh -F "$config" agent-tshb-test \
-        "for f in '$remote_stage'/image.tar.gz '$remote_stage'/publish.sh '$remote_stage'/probe.py '$remote_stage'/artifact.py; do if test -f \"\$f\"; then unlink \"\$f\" || exit 1; fi; done; rmdir '$remote_stage'" \
+        "rm -f -- '$remote_stage'/image.tar.gz '$remote_stage'/publish.sh '$remote_stage'/probe.py '$remote_stage'/artifact.py && { test ! -d '$remote_stage' || rmdir '$remote_stage' || test ! -e '$remote_stage'; }" \
         || result=1
     elif (( result == 255 )); then
       printf 'SSH was interrupted. Check the recorded host state and stage at %s before retrying.\n' "$remote_stage" >&2
@@ -72,8 +72,8 @@ staged=$(ssh -F "$config" agent-tshb-test \
 [[ "$staged" == "$DEPLOY_ROOT/.agent-cd/incoming."* && "$staged" =~ ^/[a-zA-Z0-9._/-]+$ ]]
 remote_stage=$staged
 scp -F "$config" -q "$root/publish.sh" "$root/probe.py" "$root/artifact.py" "agent-tshb-test:$remote_stage/"
-python3 "$root/artifact.py" locate "$IMAGE_ARTIFACT_ID" "$GITHUB_RUN_ID" "$IMAGE_ARCHIVE_BYTES" \
-  | ssh -F "$config" agent-tshb-test python3 "$remote_stage/artifact.py" download "$remote_stage" "$IMAGE_ARCHIVE_BYTES"
+python3 "$root/artifact.py" transfer "$IMAGE_ARTIFACT_ID" "$GITHUB_RUN_ID" "$IMAGE_ARCHIVE_BYTES" \
+  ssh -T -F "$config" agent-tshb-test python3 "$remote_stage/artifact.py" download "$remote_stage" "$IMAGE_ARCHIVE_BYTES"
 if obsolete; then exit 0; fi
 
 started=true
