@@ -12,6 +12,7 @@ from tsz_agent.supervisor import (
     candidates,
     example_review,
     example_review_store,
+    form_assistant,
     gateway,
     lexicon,
     workflow,
@@ -243,5 +244,19 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
             with_definition_suggestions(definition_suggestions, body),
             mode=candidate_mode(request),
         )
+
+    replies = form_assistant.ReplyCache()
+
+    @router.post("/lexicon/form-assistant", responses={429: {"description": "Run limit"}})
+    async def ask_about_form(
+        request: Request,
+        body: form_assistant.FormAssistantInput,
+        shared: Annotated[Literal["v1"], Header(alias=SHARED_CANDIDATES_HEADER)],
+    ) -> form_assistant.FormAssistantResult:
+        try:
+            async with watch_disconnect(request) as disconnected:
+                return await form_assistant.ask(store, settings, body, replies, disconnected.is_set)
+        except AdmissionLimit as exc:
+            raise Problem(429, "run_limit") from exc
 
     return router

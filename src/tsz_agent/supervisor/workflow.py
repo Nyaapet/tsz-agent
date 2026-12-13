@@ -4,14 +4,11 @@ import asyncio
 import json
 import re
 from collections.abc import Awaitable, Callable
-from time import perf_counter
 from typing import Any
-from uuid import uuid4
 
 import httpx
 from openai import APIError
 from pydantic import ValidationError
-from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from tsz_agent.clients.tsz import TaskError
@@ -20,6 +17,7 @@ from tsz_agent.schemas import ModelSelection
 from tsz_agent.storage import Store, digest
 
 from . import candidates, dictionary_materials, gateway, runtime
+from .direct import PaidCalls
 from .lexicon import (
     AGENTS,
     DEFINITION_SUGGESTION_FIELDS,
@@ -633,10 +631,12 @@ async def advance(
         return view
     pending = next(s for s in view.steps if s.section == section)
     receipt: dict[str, Any] = {}
-    direct_calls: dict[str, dict[str, Any] | None] = {}
-    unknown_call = False
-    interrupted: asyncio.CancelledError | None = None
     generation_timeout = asyncio.timeout(43)
+    paid = (
+        PaidCalls(store, scope.run_id, section, entry_model, generation_timeout, disconnected)
+        if entry_model is not None
+        else None
+    )
     try:
         async with generation_timeout:
             if not any(s.source in DICTIONARIES for s in view.sources):
@@ -676,83 +676,9 @@ async def advance(
                 else:
                     pending.state, pending.error = "failed", "missing_examples"
             else:
-                if entry_model is None:
+                if paid is None:
                     raw, receipt = await infer(settings, scope, section, view)
                 else:
-
-                    async def call(
-                        settings: Settings,
-                        instruction: str,
-                        context: dict[str, Any],
-                        *,
-                        classify_failure: bool = False,
-                        reject_duplicate_keys: bool = False,
-                    ) -> tuple[object, dict[str, Any]]:
-                        nonlocal interrupted, unknown_call
-                        if generation_timeout.expired() or interrupted is not None:
-                            raise TimeoutError
-                        size = gateway.entry_assistant_input_size(instruction, context)
-                        if size > gateway.ENTRY_ASSISTANT_INPUT_LIMIT:
-                            raise TaskError("entry_assistant_input_limit", retryable=False)
-                        call_id = uuid4()
-                        call_key = str(call_id)
-                        # Retain the identity even if the reservation commits during cancellation.
-                        direct_calls[call_key] = None
-                        try:
-                            reserved = await runtime.reserve_paid_call(
-                                store,
-                                scope.run_id,
-                                section,
-                                size,
-                                gateway.OUTPUT_LIMIT,
-                                reserved_model,
-                                call_id=call_id,
-                            )
-                        except DBAPIError as exc:
-                            if not gateway.retryable_database_error(exc):
-                                raise
-                            raise TaskError(
-                                "entry_assistant_reservation_unconfirmed", retryable=False
-                            ) from exc
-                        if reserved is None:
-                            direct_calls.pop(call_key)
-                            raise TaskError("entry_assistant_budget_exhausted", retryable=False)
-                        if disconnected is not None and disconnected():
-                            raise TaskError("entry_assistant_request_abandoned", retryable=False)
-                        transport = gateway.DirectCall(disconnected)
-                        started = perf_counter()
-                        try:
-                            value, usage = await gateway.complete_entry_assistant(
-                                settings,
-                                instruction,
-                                context,
-                                selection=entry_model,
-                                classify_failure=classify_failure,
-                                call=transport,
-                            )
-                        except gateway.DirectProviderError as exc:
-                            if exc.not_sent:
-                                raise
-                            direct_calls.pop(call_key)
-                            raise TaskError("result_unknown", retryable=False) from exc
-                        except asyncio.CancelledError as exc:
-                            if not generation_timeout.expired():
-                                interrupted = exc
-                            if transport.result is None:
-                                if transport.may_have_sent:
-                                    unknown_call = True
-                                    direct_calls.pop(call_key)
-                                raise
-                            value, usage = transport.result
-                        except (TaskError, TimeoutError, APIError):
-                            # A failed provider abstraction may have executed without returning a receipt.
-                            direct_calls.pop(call_key)
-                            raise
-                        direct_calls[call_key] = {
-                            **usage,
-                            "duration_ms": (perf_counter() - started) * 1000,
-                        }
-                        return value, usage
 
                     async def fits_batches(sizes: list[int]) -> bool:
                         return await runtime.fits_paid_batches(
@@ -764,7 +690,7 @@ async def advance(
                         scope,
                         section,
                         view,
-                        complete=call,
+                        complete=paid,
                         entry_assistant=True,
                         check_batch_budget=fits_batches,
                     )
@@ -824,10 +750,10 @@ async def advance(
         pending.state, pending.error = "failed", "provider_error"
     except (TimeoutError, asyncio.CancelledError) as exc:
         if isinstance(exc, asyncio.CancelledError):
-            if entry_model is None:
+            if paid is None:
                 raise
-            interrupted = exc
-        if entry_model is None or unknown_call:
+            paid.interrupted = exc
+        if paid is None or paid.unknown_call:
             pending.state, pending.error = "failed", "result_unknown"
         else:
             pending.state, pending.error = "failed", "provider_error"
@@ -853,15 +779,15 @@ async def advance(
     ):
         receipt["english_definition_suggestions"] = definition_suggestion_receipt(view)
 
-    if entry_model is not None:
+    if paid is not None:
         try:
             finished = await gateway.persist_receipt(
-                lambda: runtime.finish_direct(store, view, pending, receipt, direct_calls)
+                lambda: runtime.finish_direct(store, view, pending, receipt, paid.direct_calls)
             )
         except TimeoutError as exc:
             raise TaskError("entry_assistant_unavailable", retryable=True) from exc
-        if interrupted is not None:
-            raise interrupted
+        if paid.interrupted is not None:
+            raise paid.interrupted
         return View.model_validate(finished)
 
     return View.model_validate(
