@@ -2,6 +2,8 @@
 
 配置 CD 后，[Deploy Agent to tshb-test](../.github/workflows/deploy-tshb-test.yml) 由本仓 main 的推送 CI 成功触发。工作流核对实际 main、同一提交的最新 CI run 和成功 attempt。它为该提交构建 Linux amd64 镜像，在隔离 PostgreSQL 上显式迁移，并检查 API 和 worker。测试服随后使用短时下载地址从 GitHub 制品存储拉取镜像。SSH 传输发布脚本和下载请求，GitHub 凭据留在 Actions。宿主机校验制品和镜像压缩包摘要、提交标签及两个容器实际使用的镜像。
 
+制品达到 4 MiB 时由测试服并行下载 4 个字节范围，校验每段范围及最终归档摘要。制品信息接收、下载和解包共限时 35 分钟。下载期间 SSH 断开、45 秒收不到心跳、下载超时或校验失败时，测试服结束下载进程并清理本次临时目录。校验完成后重新确认候选版本，再进入发布事务。
+
 ## 一次性接入
 
 准备既有的 Agent Docker Compose 实例。服务器需要 Docker Compose v2 或更新版本、Bash、Python 3、util-linux 的 flock 和 sha256sum。保留现有 Compose 项目名、独立数据库、配置路径和登录态卷，并确认部署账号能管理该 Compose 实例。目录应包含：
