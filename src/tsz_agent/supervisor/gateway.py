@@ -117,12 +117,17 @@ async def persist_receipt[T](operation: Callable[[], Awaitable[T]]) -> T:
 
 
 def entry_assistant_selection(settings: Settings) -> ModelSelection | None:
+    if settings.entry_assistant_model != settings.deepseek_model:
+        return None
+    return supervisor_selection(settings)
+
+
+def supervisor_selection(settings: Settings) -> ModelSelection | None:
     if (
         not settings.supervisor_enabled
         or not settings.deepseek_api_key
         or re.fullmatch(r"[A-Za-z0-9._~+/\-]+=*", settings.deepseek_api_key.get_secret_value())
         is None
-        or settings.entry_assistant_model != settings.deepseek_model
         or _direct_url(settings) is None
     ):
         return None
@@ -156,9 +161,23 @@ async def complete_entry_assistant(
     classify_failure: bool = False,
     call: DirectCall | None = None,
 ) -> tuple[object, dict[str, Any]]:
+    if selection != entry_assistant_selection(settings):
+        raise DirectProviderError("entry_assistant_model_unavailable", not_sent=True)
+    return await complete_direct(settings, instruction, context, selection=selection, call=call)
+
+
+async def complete_direct(
+    settings: Settings,
+    instruction: str,
+    context: dict[str, Any],
+    *,
+    selection: ModelSelection,
+    classify_failure: bool = False,
+    call: DirectCall | None = None,
+) -> tuple[object, dict[str, Any]]:
     call = call or DirectCall()
     url, key = _direct_url(settings), settings.deepseek_api_key
-    if selection != entry_assistant_selection(settings) or url is None or key is None:
+    if selection != supervisor_selection(settings) or url is None or key is None:
         raise DirectProviderError("entry_assistant_model_unavailable", not_sent=True)
     encoded = encode_context(context)
     if len(instruction.encode()) + len(encoded.encode()) > ENTRY_ASSISTANT_INPUT_LIMIT:

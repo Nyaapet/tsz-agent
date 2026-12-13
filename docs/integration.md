@@ -14,6 +14,18 @@ Agent 的契约以 [OpenAPI](openapi.json) 和实际 Pydantic 模型为准。请
 
 Rust 校验当前编辑权限和草稿版本，填充编辑者、词条和材料，再调用 Agent。智能词库以 `GET /v2/lexicon/capability` 查询启用状态，`POST /v2/lexicon/advance` 推进板块并返回候选、来源和进度。`/v2/lexicon/candidates` 查询可复用结果，`/v2/lexicon/refresh` 显式生成新结果，`/v2/lexicon/dictionary-reference` 读取指定外部词典。Rust 校验结果的 run、草稿和快照绑定，编辑从后台显式回填和保存。[候选复用、兼容与验收](features/lexicon-candidate-reuse/README.md)
 
+### 逐条核对词形
+
+Rust 用服务凭据和 `x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexicon/form-assistant`。需开启智能词库并配置其 DeepSeek 密钥。请求的 `generation` 是 Rust 按当前权限和版本重建的 `forms` 单板块上下文。使用 `/candidates` 返回的 `source_run_id`，缓存复用时它可与新查询的 `run_id` 不同。Agent 在推理前后核对当前共享候选、词性、词形编码和规则性。找不到对应候选、来源批次变化或目标行失效均返回 `409 candidate_stale`。
+
+`current` 是编辑会话中的当前副本，可以包含已采纳或手动修改的值。按 `target.pos` 和 `target.form_type` 定位，不能按拼写合并行。若指定地区，必须同时指定该地区的拼写或字典音标字段。模型只读取原值、当前值、相关词形、非空命中资料、本次问题及最近最多 6 条消息，不提供工具或草稿写入能力。仅 `proposal` 可带变更，旧值必须匹配当前副本。模型只能用索引引用资料，Agent 从候选原文回填 `sources`。调用方按 `request_id` 和 `candidate_revision` 忽略迟到答复，人工核对后才可采纳。
+
+每次显式提问使用独立 `request_id`。与词条助手共用编辑者 10 分钟限额，超限返回 `429 run_limit`。单次至多派发 1 次，限制输入 64 KiB、输出 2400 token、模型阶段 20 秒。调用前预留 `assistant` 账本，未知费用保留空值。`503 result_unknown` 表示可能已计费，不自动重试。数据库仅保存请求摘要、执行状态和回执，不持久化对话或修改。相同请求在同一进程内最多缓存答复 5 分钟、共 256 份。同编号换内容、并发重复、缓存失效或跨进程未命中分别返回 `409 run_scope_changed`、`409 request_in_progress`、`409 request_expired`，都不会再次调用模型。
+
+新增接口无需数据库结构变更。先升级 Agent，再升级 Rust 和后台。旧调用方继续走既有候选接口。旧 Agent 缺少问答路由时新调用方应提示暂不可用，保留当前候选和手动编辑。
+
+### 词条助手
+
 词条助手后台任务用服务鉴权调用 `POST /v2/lexicon/entry-assistant/direct/advance`，请求和成功响应均携带 `X-TSZ-Entry-Assistant-Profile: deepseek-api-v1`。开启需设置 `TSZ_AGENT_SUPERVISOR_ENABLED=true`、`TSZ_AGENT_ENTRY_ASSISTANT_MODEL=deepseek-flash` 并配置现有 `DEEPSEEK_API_KEY`。不接受客户端指定供应商模型，不回退免费档；旧助手路径返回 `503 entry_assistant_model_unavailable`，普通 `/v2/lexicon/advance` 不变。Agent 按运行 ID 固定 profile、模型、服务端点指纹和协议；不复用普通板块候选。改变配置后重放原运行会拒绝执行。仅 Agent 返回带同一 profile 响应头、结构化错误码为 `run_scope_changed` 的 `409` 表示可信范围冲突；其他 `409` 保留原运行待核对。每次付费请求发送前在运行记录内预留；每个运行最多 16 次、累计输入 512 KiB、累计预留输出 38,400 token，单次最多输入 64 KiB、输出 2400 token。每次派发前同时预留费用账本行并在运行回执中保留调用 ID，未知结果仍占用额度。失败不自动重试，且终态失败后停止认领后续板块。直连仅允许 HTTPS（隔离验收可用环回 HTTP），禁用环境代理和重定向，限制响应正文。
 
 整词候选同时适用于英美时，`pattern` 和 `english` 对应 `scope.target`，`other_pattern` 和 `other_english` 对应另一英语地区。两侧写法相同时也可明确返回相同内容。释义候选的可选 `grammar` 指向同一 run 中 `proposals.grammar` 的零基索引，候选的基本词性必须与当前词义匹配。拿不准的地区内容或关联可以省略。Rust 根据请求中的 `grammar_sub_pos` 再验证细分词性并补写草稿。
