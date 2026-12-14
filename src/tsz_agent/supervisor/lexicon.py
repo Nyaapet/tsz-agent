@@ -24,7 +24,7 @@ from pydantic.json_schema import SkipJsonSchema
 from tsz_agent.form_candidates import CandidatePos
 
 from .entry_facts import regular_s_form
-from .form_quality import keep_dictionary_forms, lists_adjective
+from .form_quality import BuiltInEvidence, keep_dictionary_forms, lists_adjective
 from .runtime import Execution
 
 Section = Literal[
@@ -167,11 +167,23 @@ class DictionaryLookup(Strict):
     ]
 
 
+BUILT_IN_DICTIONARY = "内置词典"
+
+
 class Material(Strict):
     source: Name
     locator: Annotated[str, Field(max_length=1000)]
     excerpt: Annotated[str, Field(max_length=1400)]
     status: Literal["found", "no_match", "unavailable", "not_configured"]
+
+    def built_in_evidence(self, headword: str) -> BuiltInEvidence | None:
+        if self.source != BUILT_IN_DICTIONARY or self.status != "found":
+            return None
+        try:
+            evidence = BuiltInEvidence.model_validate_json(self.excerpt)
+        except ValidationError:
+            return None
+        return evidence if evidence.surface.casefold() == headword.casefold() else None
 
 
 class Input(Strict):
@@ -459,6 +471,10 @@ AGENTS: dict[Section, SectionAgent] = {
         "短语的拼写和 IPA 均保留整个短语。动词同时填目录允许的三单、现在分词、动名词、过去式和过去分词；"
         "现在分词和动名词即使拼写读音一样，也各填一项。"
         "entry_pos 只说明草稿已有的分类，词性须独立核实。普通名词作定语、动词短语的分词用法不单列为形容词。"
+        "逐项核对内置词典 matches 中各词性的用法；同一拼写兼有常见名词和动词用法时分别给候选。"
+        "技术语境中成立的动词或缩略动词也属于有效用法，例如 init 表示 initialize。"
+        "结合每条记录的 forms、phonetics 及其 tags 判断该词性、拼写和口音的适用性。"
+        "内置词典的记录是参考，省略无法核实的词性或词形。"
         "仅有名词或动词用法时不构造比较级、最高级；仅真正能与 not 缩写的助动词和情态动词填否定缩写。"
         "名词和动词同形时分别判断重音，比如 record 的名词首音节重读，动词末音节重读。",
         8,
@@ -734,6 +750,13 @@ def validate_rows(
         if source.status == "found"
         and source.excerpt.partition(" · ")[0].casefold() == scope.headword.casefold()
     ]
+    built_in_matches = [
+        match
+        for source in sources
+        if section == "forms" and (evidence := source.built_in_evidence(scope.headword))
+        for match in evidence.matches
+        if match.term.casefold() == scope.headword.casefold()
+    ]
     accepted = []
     seen_positions = set()
     seen_equivalents: set[tuple[int, str]] = set()
@@ -820,7 +843,7 @@ def validate_rows(
             if (
                 row.pos == "phrase_adjectival_constituent"
                 and "phrase_verbal_constituent" in candidate_positions
-                and not lists_adjective(reference_text)
+                and not lists_adjective(reference_text, built_in_matches)
             ):
                 continue
             row.forms = keep_dictionary_forms(
@@ -828,6 +851,7 @@ def validate_rows(
                 allowed,
                 scope.headword,
                 reference_text,
+                built_in_matches,
                 also_noun_or_verb=bool(candidate_positions & {"noun", "verb"}),
             )
             if not any(form.form_type == "base" for form in row.forms):
