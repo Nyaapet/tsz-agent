@@ -315,3 +315,40 @@ async def test_malformed_request_does_not_call_model(
         response = await http.post(f"{BASE}/review", json={**body, "candidates": candidates})
     assert response.status_code == 422
     assert response.json()["code"] == "invalid_request"
+
+
+async def test_single_meaning_requires_explicit_wordlist_mode(
+    settings, monkeypatch, body, candidates, result
+):
+    legacy = deepcopy(body)
+    body["prompt"] = body["word"]
+    body["positives"] = body["positives"][:1]
+    candidates = candidates[:1]
+    result["reviews"] = result["reviews"][:1]
+    for row in result["reviews"]:
+        row["checks"] = row["checks"][:1]
+    expansion = {"queries": [{"positive_id": "P01", "terms": [{"en": "water", "zh": "浇水"}]}]}
+    calls = []
+
+    async def complete(settings, instruction, context, **kwargs):
+        calls.append(instruction)
+        return (result if "candidates" in context else expansion), {}
+
+    monkeypatch.setattr(gateway, "complete", complete)
+    async with client(settings) as http:
+        assert (await http.post(f"{BASE}/expand", json=body)).status_code == 422
+        assert (
+            await http.post(f"{BASE}/review", json={**legacy, "candidates": candidates})
+        ).status_code == 422
+        assert not calls
+        body["scope"] = "wordlist"
+        assert (await http.post(f"{BASE}/expand", json=body)).json() == expansion
+        reply = await http.post(f"{BASE}/review", json={**body, "candidates": candidates})
+        assert reply.json() == result
+        body["positives"][0]["visible"] = False
+        assert (await http.post(f"{BASE}/expand", json=body)).status_code == 422
+        assert len(calls) == 2
+        assert "multiple correct options" not in calls[1]
+        assert "multiple-select" not in calls[1]
+        assert "single-choice" in calls[1]
+        assert "both directions" in calls[1]

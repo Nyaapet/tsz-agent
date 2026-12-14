@@ -3201,7 +3201,7 @@
               "$ref": "#/components/schemas/MultiselectPositive"
             },
             "maxItems": 8,
-            "minItems": 2,
+            "minItems": 1,
             "title": "Positives",
             "type": "array"
           },
@@ -3210,6 +3210,18 @@
             "minLength": 1,
             "title": "Prompt",
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "const": "wordlist",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
           },
           "word": {
             "maxLength": 255,
@@ -3236,7 +3248,7 @@
               "$ref": "#/components/schemas/MultiselectQuery"
             },
             "maxItems": 8,
-            "minItems": 2,
+            "minItems": 1,
             "title": "Queries",
             "type": "array"
           }
@@ -3343,7 +3355,7 @@
               "$ref": "#/components/schemas/MultiselectCandidate"
             },
             "maxItems": 12,
-            "minItems": 2,
+            "minItems": 1,
             "title": "Candidates",
             "type": "array"
           },
@@ -3368,7 +3380,7 @@
               "$ref": "#/components/schemas/MultiselectPositive"
             },
             "maxItems": 8,
-            "minItems": 2,
+            "minItems": 1,
             "title": "Positives",
             "type": "array"
           },
@@ -3377,6 +3389,18 @@
             "minLength": 1,
             "title": "Prompt",
             "type": "string"
+          },
+          "scope": {
+            "anyOf": [
+              {
+                "const": "wordlist",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scope"
           },
           "word": {
             "maxLength": 255,
@@ -3427,7 +3451,7 @@
               "$ref": "#/components/schemas/MultiselectCheck"
             },
             "maxItems": 8,
-            "minItems": 2,
+            "minItems": 1,
             "title": "Checks",
             "type": "array"
           },
