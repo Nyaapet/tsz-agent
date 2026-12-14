@@ -101,9 +101,9 @@ INSTRUCTION = (
 )
 
 
-async def context_for(
+async def _load_current_form(
     store: Store, settings: Settings, body: FormAssistantInput
-) -> tuple[dict[str, Any], list[lexicon.Material]]:
+) -> tuple[CandidateForm, list[CandidateForm], list[lexicon.Material]]:
     async with store.sessions() as db:
         candidate = await candidates.current(db, settings, body.generation, mode="shared")
     if candidate is None or candidate.source_run_id != body.source_run_id:
@@ -116,15 +116,23 @@ async def context_for(
     originals = [form for form in forms if form.form_type == target.form_type]
     if len(originals) != 1 or originals[0].is_regular != body.current.is_regular:
         raise Conflict("candidate_stale")
+    return originals[0], forms, candidate.result.sources
+
+
+async def context_for(
+    store: Store, settings: Settings, body: FormAssistantInput
+) -> tuple[dict[str, Any], list[lexicon.Material]]:
+    original, forms, candidate_sources = await _load_current_form(store, settings, body)
+    target = body.target
     sources = [
         source
-        for source in candidate.result.sources
+        for source in candidate_sources
         if source.status == "found" and source.excerpt.strip()
     ]
     context = {
         "headword": body.generation.scope.headword,
         "target": target.model_dump(exclude_none=True),
-        "original": originals[0].model_dump(),
+        "original": original.model_dump(),
         "current": body.current.model_dump(),
         "related_forms": [
             form.model_dump() for form in forms if form.form_type != target.form_type
@@ -270,6 +278,6 @@ async def ask(
     if final.state != "completed" or result is None:
         raise TaskError(final.error or "result_unknown", retryable=True)
     # A refresh by another editor can replace the shared candidate during inference.
-    await context_for(store, settings, body)
+    await _load_current_form(store, settings, body)
     cache.remember(fingerprint, result)
     return result
