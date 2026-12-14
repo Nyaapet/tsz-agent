@@ -26,7 +26,7 @@ class PaidCalls:
     entry_model: ModelSelection
     generation_timeout: asyncio.Timeout
     disconnected: Callable[[], bool] | None
-    form_assistant: bool = False
+    candidate_assistant: bool = False
     direct_calls: dict[str, dict[str, Any] | None] = field(default_factory=dict)
     unknown_call: bool = False
     interrupted: asyncio.CancelledError | None = None
@@ -70,7 +70,9 @@ class PaidCalls:
             raise TaskError("entry_assistant_request_abandoned", retryable=False)
         transport = gateway.DirectCall(self.disconnected)
         complete = (
-            gateway.complete_direct if self.form_assistant else gateway.complete_entry_assistant
+            gateway.complete_direct
+            if self.candidate_assistant
+            else gateway.complete_entry_assistant
         )
         started = perf_counter()
         try:

@@ -10,6 +10,7 @@ from tsz_agent.schemas import ProblemDetails
 from tsz_agent.storage import Conflict, Store
 from tsz_agent.supervisor import (
     candidates,
+    example_assistant,
     example_review,
     example_review_store,
     form_assistant,
@@ -89,6 +90,7 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
             "equivalent_suggestions": active,
             "section_generation_candidates": active,
             "dictionary_refresh": active,
+            "example_review": gateway.supervisor_selection(settings) is not None,
         }
 
     @router.post("/lexicon/dictionary-reference")
@@ -245,7 +247,8 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
             mode=candidate_mode(request),
         )
 
-    replies = form_assistant.ReplyCache()
+    forms = form_assistant.create()
+    examples = example_assistant.create()
 
     @router.post("/lexicon/form-assistant", responses={429: {"description": "Run limit"}})
     async def ask_about_form(
@@ -255,7 +258,20 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
     ) -> form_assistant.FormAssistantResult:
         try:
             async with watch_disconnect(request) as disconnected:
-                return await form_assistant.ask(store, settings, body, replies, disconnected.is_set)
+                return await forms.ask(store, settings, body, disconnected.is_set)
+        except AdmissionLimit as exc:
+            raise Problem(429, "run_limit") from exc
+
+    @router.post("/lexicon/example-assistant", responses={429: {"description": "Run limit"}})
+    async def ask_about_example(
+        request: Request,
+        body: example_assistant.ExampleAssistantInput,
+        section: Annotated[Literal["v1"], Header(alias=SECTION_CANDIDATES_HEADER)],
+        shared: Annotated[Literal["v1"], Header(alias=SHARED_CANDIDATES_HEADER)],
+    ) -> example_assistant.ExampleAssistantResult:
+        try:
+            async with watch_disconnect(request) as disconnected:
+                return await examples.ask(store, settings, body, disconnected.is_set)
         except AdmissionLimit as exc:
             raise Problem(429, "run_limit") from exc
 

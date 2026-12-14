@@ -25,6 +25,7 @@ from .lexicon import (
     Strict,
     View,
     plan,
+    section_agent,
 )
 from .runtime import Step, SupervisorRun
 
@@ -89,6 +90,7 @@ def candidate_context(
     if mode == "legacy" and section not in ("forms", "grammar"):
         return None
 
+    agent = section_agent(section, scope)
     versions = {
         "rules": RULES_VERSION,
         "model": settings.deepseek_model,
@@ -96,9 +98,9 @@ def candidate_context(
         "output_limit": gateway.OUTPUT_LIMIT,
         "section_rules": digest(
             {
-                "task": AGENTS[section].task_for(scope),
-                "schema": AGENTS[section].schema_for(scope),
-                "limit": AGENTS[section].limit,
+                "task": agent.task_for(scope),
+                "schema": agent.schema_for(scope),
+                "limit": agent.limit,
             }
         ),
         "youdao_search": bool(settings.dictionary_search_key),
@@ -217,6 +219,9 @@ async def remember(
     if not view.done or any(step.state != "completed" for step in view.steps):
         return
     sections: set[str] = {step.section for step in view.steps}
+    # A single examples step can also produce translations in the same paid call.
+    if sections == {"examples"} and view.proposals.translations:
+        sections.add("translations")
     proposals = view.proposals.model_dump(mode="json", include=sections)
     if not any(proposals.values()):
         return

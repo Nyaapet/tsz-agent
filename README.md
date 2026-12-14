@@ -111,6 +111,7 @@ Rust 使用 `Authorization: Bearer <TSZ_AGENT_API_TOKEN>` 访问 Agent，`/healt
 | 路径 | 用途 |
 | --- | --- |
 | `/v2/lexicon/{capability,advance,candidates,refresh,dictionary-reference}` | 智能词库能力、生成进度、候选复用与词典参考 |
+| `/v2/lexicon/{form-assistant,example-assistant}` | 核对单条词形或例句候选并建议修改 |
 | `/v1/lexicon-assistant/*` | 旧版词库助手的能力、问答和词形建议 |
 | `/v1/chatgpt/*`、`/v1/model-probes`、`/v1/model-selection` | 账号管理、显式模型探测与模型选择 |
 | `/v1/model-calls`、`/v1/model-costs`、`/v1/model-costs/overview` | 调用、用量、缓存和费用预估 |

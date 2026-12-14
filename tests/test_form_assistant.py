@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 
 import httpx
 import pytest
+from candidate_chat import chat_client
 from pydantic import SecretStr
 from sqlalchemy import select
 from test_supervisor import new_run, request
@@ -80,39 +81,8 @@ async def chat(store, settings, monkeypatch):
         ],
         "source_indices": [0],
     }
-    calls = []
-
-    async def provider(req):
-        calls.append(json.loads(req.content))
-        if event := getattr(provider, "block", None):
-            event[0].set()
-            await event[1].wait()
-        if not proposal:
-            return httpx.Response(502)
-        return httpx.Response(
-            200,
-            json={
-                "model": "deepseek-flash",
-                "choices": [
-                    {"finish_reason": "stop", "message": {"content": json.dumps(proposal)}}
-                ],
-                "usage": {"prompt_tokens": 15, "completion_tokens": 8},
-            },
-        )
-
-    monkeypatch.setattr(
-        gateway, "_direct_http", lambda: httpx.AsyncClient(transport=httpx.MockTransport(provider))
-    )
-    headers = {
-        "Authorization": "Bearer " + settings.api_token.get_secret_value(),
-        "x-tsz-next-shared-candidates": "v1",
-    }
-    async with httpx.AsyncClient(
-        transport=httpx.ASGITransport(create_app(settings, store)),
-        headers=headers,
-        base_url="http://agent.test",
-    ) as client:
-        yield client, payload, proposal, calls, provider
+    async with chat_client(store, settings, monkeypatch, payload, proposal) as state:
+        yield state
 
 
 async def test_only_addressed_form_is_consulted_and_replay_does_not_bill_twice(
