@@ -24,6 +24,14 @@ Rust 用服务凭据和 `x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexi
 
 新增接口无需数据库结构变更。先升级 Agent，再升级 Rust 和后台。旧调用方继续走既有候选接口。旧 Agent 缺少问答路由时新调用方应提示暂不可用，保留当前候选和手动编辑。
 
+### 例句生成偏好与逐句核对
+
+当 `GET /v2/lexicon/capability` 返回 `example_review=true`，Rust 可在生成、刷新及候选查询的 `scope` 中加入 `example_options`。仅允许单独选择 `examples` 板块、指定一个词义且输入例句为空。数量 `count` 为 1–12，`levels` 为不重复的 CEFR 等级列表，空数组表示自动分级。`scene` 和 `requirements` 各不超过 500 个字符，`translate` 控制是否同时生成媒介语译文。五项均必填，并参与运行及候选匹配。旧请求省略整个对象，沿用原有候选范围。
+
+开启翻译后模型在一次调用中为每条例句附上 `translation`。Agent 将结果拆为 `proposals.examples` 和 `proposals.translations`。译文的 `example` 为原始例句从零开始的索引，读取、排序或筛选后仍用该索引关联。输出超出数量、等级、词义范围或缺少所需译文时，本次生成标记失败，不追加模型调用。
+
+Rust 用服务凭据和 `x-tsz-next-section-candidates: v1`、`x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexicon/example-assistant`。传入重建的 `generation`、候选的 `source_run_id`、`target.index` 原始下标、当前副本 `current` 及与词形助手相同的提问字段。仅 `proposal` 可建议修改英文 `text`、CEFR 等级 `level` 或媒介语译文 `translation`。空译文传空字符串。每个字段仅可出现一次，`before` 须逐字匹配副本，`after` 须非空且与原值不同。推理前后检查来源，候选或所选行失效返回 `409 candidate_stale`。沿用词形助手的限额、幂等和计费规则。助手只给出建议，修改英文后须重新核对译文，人工确认后由后台保存。
+
 ### 词条助手
 
 词条助手后台任务用服务鉴权调用 `POST /v2/lexicon/entry-assistant/direct/advance`，请求和成功响应均携带 `X-TSZ-Entry-Assistant-Profile: deepseek-api-v1`。开启需设置 `TSZ_AGENT_SUPERVISOR_ENABLED=true`、`TSZ_AGENT_ENTRY_ASSISTANT_MODEL=deepseek-flash` 并配置现有 `DEEPSEEK_API_KEY`。不接受客户端指定供应商模型，不回退免费档；旧助手路径返回 `503 entry_assistant_model_unavailable`，普通 `/v2/lexicon/advance` 不变。Agent 按运行 ID 固定 profile、模型、服务端点指纹和协议；不复用普通板块候选。改变配置后重放原运行会拒绝执行。仅 Agent 返回带同一 profile 响应头、结构化错误码为 `run_scope_changed` 的 `409` 表示可信范围冲突；其他 `409` 保留原运行待核对。每次付费请求发送前在运行记录内预留；每个运行最多 16 次、累计输入 512 KiB、累计预留输出 38,400 token，单次最多输入 64 KiB、输出 2400 token。每次派发前同时预留费用账本行并在运行回执中保留调用 ID，未知结果仍占用额度。失败不自动重试，且终态失败后停止认领后续板块。直连仅允许 HTTPS（隔离验收可用环回 HTTP），禁用环境代理和重定向，限制响应正文。

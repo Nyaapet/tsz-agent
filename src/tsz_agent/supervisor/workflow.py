@@ -34,6 +34,7 @@ from .lexicon import (
     Translation,
     View,
     plan,
+    section_agent,
     sense_list,
     validate_rows,
 )
@@ -75,7 +76,7 @@ async def infer(
     check_batch_budget: Callable[[list[int]], Awaitable[bool]] | None = None,
 ) -> tuple[object, dict[str, Any]]:
     complete = complete or gateway.complete
-    agent = AGENTS[section]
+    agent = section_agent(section, scope)
     task = agent.task_for(scope)
     if entry_assistant and section == "grammar":
         task += (
@@ -145,6 +146,8 @@ async def infer(
         ]
     elif section == "equivalents" and scope.equivalent_catalog is not None:
         context["equivalent_catalog"] = scope.equivalent_catalog.model_dump()
+    elif section == "examples" and scope.example_options is not None:
+        context["example_options"] = scope.example_options.model_dump()
     elif section == "relations":
         context["forms"] = [form.model_dump() for form in view.proposals.forms]
     if entry_assistant:
@@ -725,9 +728,18 @@ async def advance(
                             for s in view.sources
                         ):
                             raise ValueError("missing_source")
-                view.proposals = Proposals.model_validate(
-                    {**view.proposals.model_dump(), section: rows}
-                )
+                proposals = {**view.proposals.model_dump(), section: rows}
+                if (
+                    section == "examples"
+                    and scope.example_options
+                    and scope.example_options.translate
+                ):
+                    # One model item per example keeps translations bound to the original index.
+                    proposals["translations"] = [
+                        {"example": index, "text": row.pop("translation")}
+                        for index, row in enumerate(rows)
+                    ]
+                view.proposals = Proposals.model_validate(proposals)
                 pending.state = "completed"
     except TaskError as exc:
         if entry_model is None:
