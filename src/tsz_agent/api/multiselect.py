@@ -93,26 +93,32 @@ class MultiselectCandidate(ReviewWire):
 
 
 class MultiselectExpandInput(ReviewWire):
+    scope: Literal["wordlist"] | None = Field(default=None, exclude_if=lambda value: value is None)
     word: Word
     prompt: Annotated[str, Field(min_length=1, max_length=500)]
     part_of_speech: Annotated[str, Field(min_length=1, max_length=40)]
-    positives: Annotated[list[MultiselectPositive], Field(min_length=2, max_length=8)]
+    positives: Annotated[list[MultiselectPositive], Field(min_length=1, max_length=8)]
     other_meanings: Annotated[list[Meaning], Field(max_length=32)]
 
     @model_validator(mode="after")
     def check_positives(self) -> Self:
         if len({row.id for row in self.positives}) != len(self.positives):
             raise ValueError("positive IDs must be unique")
-        if sum(row.visible for row in self.positives) < 2:
+        if self.scope == "wordlist":
+            if len(self.positives) > 3 or not all(row.visible for row in self.positives):
+                raise ValueError("wordlist practice requires one to three visible meanings")
+        elif sum(row.visible for row in self.positives) < 2:
             raise ValueError("two positive options must be visible")
         return self
 
 
 class MultiselectReviewInput(MultiselectExpandInput):
-    candidates: Annotated[list[MultiselectCandidate], Field(min_length=2, max_length=12)]
+    candidates: Annotated[list[MultiselectCandidate], Field(min_length=1, max_length=12)]
 
     @model_validator(mode="after")
     def check_candidates(self) -> Self:
+        if self.scope is None and len(self.candidates) < 2:
+            raise ValueError("structured review requires at least two candidates")
         if len({row.id for row in self.candidates}) != len(self.candidates):
             raise ValueError("candidate IDs must be unique")
         return self
@@ -129,7 +135,7 @@ class MultiselectQuery(ReviewWire):
 
 
 class MultiselectExpansion(ReviewWire):
-    queries: Annotated[list[MultiselectQuery], Field(min_length=2, max_length=8)]
+    queries: Annotated[list[MultiselectQuery], Field(min_length=1, max_length=8)]
 
 
 class MultiselectCheck(ReviewWire):
@@ -140,7 +146,7 @@ class MultiselectCheck(ReviewWire):
 class MultiselectVerdict(ReviewWire):
     id: CandidateId
     verdict: Literal["eligible", "reject", "uncertain"]
-    checks: Annotated[list[MultiselectCheck], Field(min_length=2, max_length=8)]
+    checks: Annotated[list[MultiselectCheck], Field(min_length=1, max_length=8)]
 
     @model_validator(mode="after")
     def check_eligibility(self) -> Self:
@@ -159,6 +165,12 @@ async def complete(
 ) -> object:
     if not settings.multiselect_review_enabled or not settings.deepseek_api_key:
         raise Problem(503, "multiselect_review_unavailable")
+    if body.scope == "wordlist":
+        instruction += (
+            "\nThe wordlist author selected the visible meanings for this exercise. "
+            "The prompt is the word alone. Reject suggestions matching any valid reading, "
+            "including other_meanings. One visible meaning is a single choice question."
+        )
     try:
         value, receipt = await gateway.complete(
             settings,
