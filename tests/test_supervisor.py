@@ -674,7 +674,20 @@ async def test_direct_entry_assistant_does_not_retry_empty_board(store, settings
 
 async def test_large_word_direct_forms_omits_unrelated_context_but_keeps_catalog(settings):
     body = request(["forms"])
+    body.scope.headword = "init"
+    body.scope.catalog["verb"] = ["base", "past_tense"]
     body.scope.senses = [SenseContext(pos="noun", gloss="词" * 500) for _ in range(45)]
+    dictionary = {
+        "surface": body.scope.headword,
+        "kind": "word",
+        "matches": [
+            {
+                "term": body.scope.headword,
+                "part_of_speech": "verb",
+                "phonetics": [{"ipa": "/ˈɪnɪt/", "tags": ["US"]}],
+            }
+        ],
+    }
     view = View(
         run_id=body.scope.run_id,
         base_revision=2,
@@ -682,12 +695,15 @@ async def test_large_word_direct_forms_omits_unrelated_context_but_keeps_catalog
         done=False,
         steps=[],
         proposals=Proposals(),
-        sources=[],
+        sources=[
+            Material(source="内置词典", locator="", excerpt=json.dumps(dictionary), status="found")
+        ],
     )
 
     async def complete(config, instruction, context):
         assert "existing_senses" not in context and "examples" not in context
-        assert context["catalog"] == {"noun": ["base"]}
+        assert context["catalog"] == {"noun": ["base"], "verb": ["base", "past_tense"]}
+        assert context["sources"][0]["excerpt"] == dictionary
         assert runtime.gateway.entry_assistant_input_size(instruction, context) < 64 * 1024
         return {"items": []}, {}
 
@@ -1765,6 +1781,59 @@ def test_forms_reject_unattested_comparisons_and_lexical_verb_negative_contracti
     }
     rows = validate_rows("forms", raw, scope, Proposals())
     assert rows == [{"pos": pos, "forms": [base]} for pos in ("adjective", "verb")]
+
+
+def test_attested_comparison_uses_matching_builtin_dictionary_record():
+    scope = request(["forms"]).scope
+    scope.headword = "light"
+    scope.catalog = {"noun": ["base"], "adjective": ["base", "comparative", "superlative"]}
+
+    def form(code, spelling, ipa):
+        variant = {"spelling": spelling, "dict_phonetic": ipa}
+        return {"form_type": code, "is_regular": True, "uk": variant, "us": variant}
+
+    base = form("base", "light", "/laɪt/")
+    comparative = form("comparative", "lighter", "/ˈlaɪtə/")
+    superlative = form("superlative", "lightest", "/ˈlaɪtəst/")
+    rows = {
+        "items": [
+            {"pos": "noun", "forms": [base]},
+            {"pos": "adjective", "forms": [base, comparative, superlative]},
+        ]
+    }
+    builtin = Material(
+        source="内置词典",
+        locator="",
+        excerpt=json.dumps(
+            {
+                "surface": "light",
+                "kind": "word",
+                "matches": [
+                    {
+                        "term": "light",
+                        "part_of_speech": "adj",
+                        "forms": [{"text": "lighter", "tags": ["comparative"]}],
+                    },
+                    {
+                        "term": "light",
+                        "part_of_speech": "noun",
+                        "forms": [{"text": "lightest", "tags": ["superlative"]}],
+                    },
+                    {
+                        "term": "unrelated",
+                        "part_of_speech": "adj",
+                        "forms": [{"text": "lightest", "tags": ["superlative"]}],
+                    },
+                ],
+            }
+        ),
+        status="found",
+    )
+    accepted = validate_rows("forms", rows, scope, Proposals(), [builtin])
+    assert accepted == [
+        {"pos": "noun", "forms": [base]},
+        {"pos": "adjective", "forms": [base, comparative]},
+    ]
 
 
 def test_grammar_keeps_only_sub_pos_from_the_current_basic_pos():

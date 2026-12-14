@@ -105,6 +105,14 @@ async def infer(
     entry_pos = list(
         dict.fromkeys([*scope.existing_pos, *[form.pos for form in view.proposals.forms]])
     )
+    sources = []
+    for material in view.sources:
+        if material.status != "found":
+            continue
+        source = material.model_dump()
+        if section == "forms" and (evidence := material.built_in_evidence(scope.headword)):
+            source["excerpt"] = evidence.model_dump(exclude_unset=True)
+        sources.append(source)
     context = {
         "headword": scope.headword,
         "target": scope.target,
@@ -116,7 +124,7 @@ async def infer(
         ],
         "examples": [*scope.examples, *[e.text for e in view.proposals.examples]],
         "entry_pos": entry_pos,
-        "sources": [s.model_dump() for s in view.sources if s.status == "found"],
+        "sources": sources,
     }
     if entry_assistant and section == "translations":
         instruction = (

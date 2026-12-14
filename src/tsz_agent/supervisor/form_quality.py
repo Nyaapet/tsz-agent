@@ -3,6 +3,8 @@
 import re
 from collections.abc import Sequence
 
+from pydantic import BaseModel, ConfigDict
+
 from tsz_agent.form_candidates import CandidateForm, CandidatePos, CandidateVariant
 
 NEGATIVE_AUXILIARIES = frozenset(
@@ -10,6 +12,28 @@ NEGATIVE_AUXILIARIES = frozenset(
     "need ought shall should will would".split()
 )
 COMPARISON_MARKERS = ("comparative", "superlative")
+
+DICTIONARY_ADJECTIVES = {"adj", "adjective"}
+DICTIONARY_ADVERBS = {"adv", "adverb"}
+
+
+class BuiltInForm(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    text: str
+    tags: list[str]
+
+
+class BuiltInMatch(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    term: str
+    part_of_speech: str
+    forms: list[BuiltInForm] = []
+
+
+class BuiltInEvidence(BaseModel):
+    model_config = ConfigDict(extra="allow")
+    surface: str
+    matches: list[BuiltInMatch]
 
 
 def dictionary_variant(variant: CandidateVariant, *, rhotic: bool) -> CandidateVariant | None:
@@ -47,7 +71,18 @@ def same_ing_slots(pos: str, allowed: set[str]) -> tuple[str, str] | None:
     return None
 
 
-def listed_comparison(form: CandidateForm, references: Sequence[str]) -> bool:
+def listed_comparison(
+    form: CandidateForm, references: Sequence[str], built_in_forms: Sequence[BuiltInForm]
+) -> bool:
+    spellings = {form.uk.spelling.casefold(), form.us.spelling.casefold()}
+    if any(
+        attested.text.casefold() in spellings
+        and any(
+            marker in form.form_type and marker in attested.tags for marker in COMPARISON_MARKERS
+        )
+        for attested in built_in_forms
+    ):
+        return True
     for excerpt in references:
         for listing in re.findall(r" · 词形 [^\[]*\[([^\]]*)\]", excerpt):
             if any(
@@ -58,8 +93,8 @@ def listed_comparison(form: CandidateForm, references: Sequence[str]) -> bool:
     return False
 
 
-def lists_adjective(references: Sequence[str]) -> bool:
-    return any(
+def lists_adjective(references: Sequence[str], built_in_matches: Sequence[BuiltInMatch]) -> bool:
+    return any(match.part_of_speech in DICTIONARY_ADJECTIVES for match in built_in_matches) or any(
         re.search(r"\b(?:adjective|adj)\b|形容[词詞]", label, re.I)
         for excerpt in references
         for label in re.findall(r" · 词性 ([^·]+)", excerpt)
@@ -71,11 +106,25 @@ def keep_dictionary_forms(
     allowed: set[str],
     headword: str,
     references: Sequence[str],
+    built_in_matches: Sequence[BuiltInMatch],
     *,
     also_noun_or_verb: bool,
 ) -> list[CandidateForm]:
     forms: dict[str, CandidateForm] = {}
     lemma = headword.casefold()
+    builtin_pos = (
+        DICTIONARY_ADJECTIVES
+        if row.pos in {"adjective", "phrase_adjectival_constituent"}
+        else DICTIONARY_ADVERBS
+        if row.pos in {"adverb", "phrase_adverbial_constituent"}
+        else set()
+    )
+    built_in_forms = [
+        form
+        for match in built_in_matches
+        if match.part_of_speech in builtin_pos
+        for form in match.forms
+    ]
     for form in row.forms:
         code = form.form_type
         if code not in allowed or code in forms:
@@ -84,7 +133,7 @@ def keep_dictionary_forms(
             continue
         if any(marker in code for marker in COMPARISON_MARKERS) and (
             all(variant.spelling.casefold() == lemma for variant in (form.uk, form.us))
-            or (also_noun_or_verb and not listed_comparison(form, references))
+            or (also_noun_or_verb and not listed_comparison(form, references, built_in_forms))
         ):
             continue
         uk = dictionary_variant(form.uk, rhotic=False)
