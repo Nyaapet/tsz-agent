@@ -68,6 +68,14 @@ Rust 用服务凭据和 `x-tsz-next-section-candidates: v1`、`x-tsz-next-shared
 
 词库助手使用 `/v1/lexicon-assistant/*`。携带 `x-tsz-assistant-version: 2` 时 Rust 按协商能力提供 `tools`，包括 `find_entries` 和 `check_draft`。未传工具时沿用原四种工具。模型仅提出读取动作，工具由 Rust 按当前编辑权限执行。问答支持 `/v1/lexicon-assistant/step/stream` 的 NDJSON 事件，词形建议与问答共享版本化[填词规则](../src/tsz_agent/rules/lexicon_filling.md)。
 
+## 词表选择题候选排序
+
+Rust 为词表选义练习取同表候选，仍有缺口时再查可教学的公开词库。候选与真实读法的冲突、发布状态和等级由 Rust 核对。模型只在有选择余地时排序。私有授权批次、词表标识、用户资料和私人备注都不进入模型请求。
+
+后台任务通过服务鉴权调用 `POST /v2/learning/multiselect/rank`。沿用现有默认关闭的多选审核开关。请求必须带 `scope=wordlist`、`direction`（`en_to_zh` 或 `zh_to_en`）、`level`（CEFR）、1–3 个可见的已选义项及 2–12 个候选。每个候选只携带请求内短编号、词形、展示释义和可选例证。响应的 `ordered_ids` 是输入候选编号的完整排列，`suitable_count` 为排在前面且模型认为合适的数量，可以为 0。模型无权创建、删除、批准或发布选项。
+
+Rust 反转展示顺序再请求一次，保留相同的短编号。两轮均认为合适的排在前面，然后按两次名次之和排序。结果只影响安全候选的抽样权重。服务关闭、超时、返回漏项、重复、越界或添加新编号时，仍使用普通排序。缓存按方向、等级、口音、发布、证据版本和短名单内容指纹隔离。换版后重新核对。旧的结构题继续用下述协议，已有队列不改写。
+
 ## 多选候选离线审核
 
 Rust 后台任务使用服务凭据调用 `POST /v2/learning/multiselect/expand` 和 `POST /v2/learning/multiselect/review`。Agent 默认关闭该能力。启用时设置 `TSZ_AGENT_MULTISELECT_REVIEW_ENABLED=true` 和 `DEEPSEEK_API_KEY`。每个请求最多调用模型一次，并记录模型名及可用的 token 用量。开练读取 Rust 保存的审核结果，模型请求在后台执行。

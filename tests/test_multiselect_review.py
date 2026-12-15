@@ -352,3 +352,61 @@ async def test_single_meaning_requires_explicit_wordlist_mode(
         assert "multiple-select" not in calls[1]
         assert "single-choice" in calls[1]
         assert "both directions" in calls[1]
+
+
+@pytest.mark.parametrize("direction", ["en_to_zh", "zh_to_en"])
+async def test_wordlist_ranking_returns_only_the_supplied_permutation(
+    settings, monkeypatch, body, candidates, direction
+):
+    payload = {
+        **body,
+        "scope": "wordlist",
+        "direction": direction,
+        "level": "B1",
+        "positives": body["positives"][:1],
+        "candidates": candidates,
+    }
+    calls = []
+    result = {"ordered_ids": ["C02", "C01"], "suitable_count": 1}
+
+    async def complete(settings, instruction, context, **kwargs):
+        assert kwargs["reject_duplicate_keys"]
+        assert "ordered_ids" in instruction
+        calls.append(context)
+        return result, {}
+
+    monkeypatch.setattr(gateway, "complete", complete)
+    async with client(settings) as http:
+        response = await http.post(f"{BASE}/rank", json=payload)
+        assert response.status_code == 200
+        assert response.json() == result
+        assert calls == [payload]
+        for bad in [
+            {"ordered_ids": ["C01", "C01"]},
+            {"ordered_ids": ["C01"]},
+            {"ordered_ids": ["C01", "C09"]},
+            {"ordered_ids": ["C02", " C01"]},
+            {"suitable_count": 3},
+            {"suitable_count": True},
+            {"word": "invented"},
+        ]:
+            original = result.copy()
+            result.update(bad)
+            invalid = await http.post(f"{BASE}/rank", json=payload)
+            assert invalid.status_code == 503 and invalid.json()["code"] == "model_output_invalid"
+            result.clear()
+            result.update(original)
+        for override in [
+            {"scope": None},
+            {"level": "Z1"},
+            {"user_id": "x"},
+            {"candidates": [candidates[0]]},
+            {"candidates": [candidates[0], candidates[0]]},
+        ]:
+            assert (
+                await http.post(f"{BASE}/rank", json={**payload, **override})
+            ).status_code == 422
+        assert len(calls) == 8
+    async with client(settings, enabled=False) as http:
+        assert (await http.post(f"{BASE}/rank", json=payload)).status_code == 503
+        assert len(calls) == 8
