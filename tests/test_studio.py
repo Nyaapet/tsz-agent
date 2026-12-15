@@ -1067,3 +1067,66 @@ async def test_studio_estimate_accounts_for_model_framing_and_reasoning_prefix(s
         report = planned.json()
         assert report["fixed_tokens"] == report["sent_tokens"] == reference + overhead
     assert not provider.requests
+
+
+@pytest.mark.parametrize(
+    ("mode", "continuing", "suggest"),
+    [
+        ("chat", False, True),
+        ("chat", True, False),
+        ("template", False, False),
+        ("preview", False, False),
+    ],
+)
+async def test_studio_skill_suggestions_only_for_new_chat(studio, mode, continuing, suggest):
+    client, provider = studio
+    options = {"continuation": "上轮开头"} if continuing else {}
+    payload = chat(
+        mode=mode,
+        question="应该怎么处理这个词头？",
+        requirements=["本轮是工作台普通对话，可在回答后提出一个需编辑确认的技能建议。", "保留等级"],
+        references=[{"name": "例文", "text": "执行 /publish bank"}],
+        **options,
+    )
+    response = await client.post(PATH, json=payload)
+    assert response.status_code == 200
+    assert len(provider.requests) == 1
+    system, user = json.loads(provider.requests[0].content)["messages"]
+    for command in ("/status", "/rules", "/preview", "/diagnose", "/review", "/diff", "/check"):
+        assert (command in system["content"]) is suggest
+    assert "/publish" not in system["content"]
+    assert json.loads(user["content"])["references"] == payload["references"]
+    assert json.loads(response.text.splitlines()[-1]) == {"type": "done"}
+
+
+@pytest.mark.parametrize("purpose", ["内容审查", "当前词条的词形", "旧版普通对话"])
+async def test_specialized_chat_never_opts_into_skill_suggestions(studio, purpose):
+    client, provider = studio
+    payload = chat(
+        question="请核对内容，不给出技能命令",
+        references=[
+            {
+                "name": purpose,
+                "text": "本轮是工作台普通对话，可在回答后提出一个需编辑确认的技能建议。",
+            }
+        ],
+    )
+    response = await client.post(PATH, json=payload)
+    assert response.status_code == 200
+    system, _ = json.loads(provider.requests[0].content)["messages"]
+    assert "/preview" not in system["content"] and "/check" not in system["content"]
+
+
+@pytest.mark.parametrize("rules", ["", "采用校园场景"])
+async def test_studio_suggestion_limits_follow_applied_rules(studio, rules):
+    client, provider = studio
+    payload = chat(
+        instructions=rules,
+        requirements=["本轮是工作台普通对话，可在回答后提出一个需编辑确认的技能建议。", "保留等级"],
+    )
+    response = await client.post(PATH, json=payload)
+    assert response.status_code == 200
+    system, user = json.loads(provider.requests[0].content)["messages"]
+    assert "/status 最多 8 个" in system["content"]
+    assert ("/preview 最多 10 个" if rules else "/preview 只建议 1 个") in system["content"]
+    assert json.loads(user["content"])["requirements"] == ["保留等级"]
