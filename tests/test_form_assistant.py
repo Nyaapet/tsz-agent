@@ -8,11 +8,13 @@ import pytest
 from candidate_chat import chat_client
 from pydantic import SecretStr
 from sqlalchemy import select
+from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from test_supervisor import new_run, request
 
 from tsz_agent.app import create_app
+from tsz_agent.clients.tsz import TaskError
 from tsz_agent.storage import ModelCall
-from tsz_agent.supervisor import gateway, workflow
+from tsz_agent.supervisor import candidates, form_assistant, gateway, runtime, workflow
 from tsz_agent.supervisor.lexicon import Input, Material
 from tsz_agent.supervisor.runtime import SupervisorRun
 
@@ -272,8 +274,13 @@ async def test_inflight_and_unknown_are_never_redispatched(chat, store):
     assert bill.estimated_cost_cny is None and len(calls) == 1
 
 
-async def test_late_result_is_discarded_after_refresh_but_usage_is_preserved(chat, store, settings):
+@pytest.mark.parametrize("malformed", [False, True])
+async def test_late_result_is_discarded_after_refresh_but_usage_is_preserved(
+    chat, store, settings, malformed
+):
     client, body, _, calls, provider = chat
+    if malformed:
+        provider.replies = [("{", "stop")]
     started, release = provider.block = (asyncio.Event(), asyncio.Event())
     first = asyncio.create_task(client.post(PATH, json=body))
     try:
@@ -310,3 +317,88 @@ async def test_input_budget_is_checked_before_reserving_bill(chat, store, monkey
     async with store.sessions() as db:
         assert await db.scalar(select(ModelCall)) is None
     assert not calls
+
+
+@pytest.mark.parametrize("failures", [1, 2, 3])
+async def test_invalid_json_retries_within_one_question_and_settles_each_attempt(
+    chat, store, failures
+):
+    client, body, proposal, calls, provider = chat
+    invalid = '{"answer":"private broken output"'
+    provider.replies = [(invalid, "stop")] * failures
+    response = await client.post(PATH, json=body)
+    replay = await client.post(PATH, json=body)
+    assert (replay.status_code, replay.json()) == (response.status_code, response.json())
+    if failures < 3:
+        assert response.status_code == 200, response.text
+        assert response.json()["changes"] == proposal["changes"]
+        assert response.json()["request_id"] == body["request_id"]
+        assert response.json()["candidate_revision"] == body["candidate_revision"]
+    else:
+        assert response.status_code == 503 and response.json()["code"] == "invalid_output"
+    assert len(calls) == min(failures + 1, 3)
+    for retry in calls[1:]:
+        assert retry["messages"][1] == calls[0]["messages"][1]
+        assert "private broken output" not in str(retry)
+    async with store.sessions() as db:
+        run = await db.get(SupervisorRun, UUID(body["request_id"]))
+        bills = (await db.scalars(select(ModelCall))).all()
+    assert len(bills) == len(calls) == run.receipts["_direct_budget"]["requests"]
+    assert {str(b.id) for b in bills} == set(run.receipts["_direct_call_ids"])
+    assert all((b.input_tokens, b.output_tokens) == (15, 8) for b in bills)
+    assert "private broken output" not in str((run.receipts, run.view))
+
+
+@pytest.mark.parametrize("module, name", [(candidates, "current"), (runtime, "reserve_paid_call")])
+async def test_database_failure_before_retry_settles_known_usage(
+    chat, store, monkeypatch, module, name
+):
+    client, body, _, calls, provider = chat
+    provider.replies = [("{", "stop")]
+    original = getattr(module, name)
+
+    async def fail_once_after_response(*args, **kwargs):
+        if calls:
+            monkeypatch.setattr(module, name, original)
+            raise DatabaseTimeout()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, fail_once_after_response)
+    for _ in range(2):
+        response = await client.post(PATH, json=body)
+        assert response.status_code == 503 and response.json()["code"] == "database_unavailable"
+    async with store.sessions() as db:
+        bill = (await db.scalars(select(ModelCall))).one()
+    assert len(calls) == 1 and (bill.input_tokens, bill.output_tokens) == (15, 8)
+
+
+async def test_invalid_json_then_unknown_execution_is_not_retried(chat, store):
+    client, body, proposal, calls, provider = chat
+    provider.replies = [("{", "stop")]
+    proposal.clear()
+    for _ in range(2):
+        response = await client.post(PATH, json=body)
+        assert response.status_code == 503 and response.json()["code"] == "result_unknown"
+    async with store.sessions() as db:
+        bills = (await db.scalars(select(ModelCall))).all()
+    assert len(bills) == len(calls) == 2
+    assert {b.input_tokens for b in bills} == {15, None}
+
+
+async def test_incomplete_json_at_output_limit_does_not_trigger_retry(chat):
+    client, body, _, calls, provider = chat
+    provider.replies = [("{", "length")]
+    response = await client.post(PATH, json=body)
+    assert response.status_code == 503 and response.json()["code"] == "invalid_output"
+    assert len(calls) == 1
+
+
+async def test_disconnect_after_invalid_json_does_not_reserve_another_call(chat, store, settings):
+    _, body, _, calls, provider = chat
+    provider.replies = [("{", "stop")]
+    request = form_assistant.FormAssistantInput.model_validate(body)
+    with pytest.raises(TaskError):
+        await form_assistant.create().ask(store, settings, request, lambda: bool(calls))
+    async with store.sessions() as db:
+        bill = (await db.scalars(select(ModelCall))).one()
+    assert len(calls) == 1 and bill.input_tokens == 15

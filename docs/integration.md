@@ -44,7 +44,7 @@ Rust 用服务凭据和 `x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexi
 
 `current` 是编辑会话中的当前副本，可以包含已采纳或手动修改的值。按 `target.pos` 和 `target.form_type` 定位，不能按拼写合并行。若指定地区，必须同时指定该地区的拼写或字典音标字段。模型只读取原值、当前值、相关词形、非空命中资料、本次问题及最近最多 6 条消息，不提供工具或草稿写入能力。仅 `proposal` 可带变更，旧值必须匹配当前副本。模型只能用索引引用资料，Agent 从候选原文回填 `sources`。调用方按 `request_id` 和 `candidate_revision` 忽略迟到答复，人工核对后才可采纳。
 
-每次显式提问使用独立 `request_id`。与词条助手共用编辑者 10 分钟限额，超限返回 `429 run_limit`。单次至多派发 1 次，限制输入 64 KiB、输出 2400 token、模型阶段 20 秒。调用前预留 `assistant` 账本，未知费用保留空值。`503 result_unknown` 表示可能已计费，不自动重试。数据库仅保存请求摘要、执行状态和回执，不持久化对话或修改。相同请求在同一进程内最多缓存答复 5 分钟、共 256 份。同编号换内容、并发重复、缓存失效或跨进程未命中分别返回 `409 run_scope_changed`、`409 request_in_progress`、`409 request_expired`，都不会再次调用模型。
+每次显式提问使用独立 `request_id`。与词条助手共用编辑者 10 分钟限额，超限返回 `429 run_limit`。词形追问遇到模型正常结束、正文非空但无法解析的 JSON（`model_json_invalid`）时，自动追加最多 2 次调用。重试前重新核对候选来源，沿用同一 `request_id`、原始问题和目标字段，共用 20 秒模型时限。每次调用限制输入 64 KiB、输出 2400 token，分别预留并结算 `assistant` 账本，未知费用保留空值。已解析但未通过字段或引用校验、响应截断、断连和超时均不自动重试。`503 result_unknown` 表示可能已计费，不自动重试。数据库仅保存请求摘要、执行状态和回执，不持久化对话或修改。相同请求在同一进程内最多缓存答复 5 分钟、共 256 份。同编号换内容、并发重复、缓存失效或跨进程未命中分别返回 `409 run_scope_changed`、`409 request_in_progress`、`409 request_expired`，都不会再次调用模型。
 
 新增接口无需数据库结构变更。先升级 Agent，再升级 Rust 和后台。旧调用方继续走既有候选接口。旧 Agent 缺少问答路由时新调用方应提示暂不可用，保留当前候选和手动编辑。
 
@@ -54,7 +54,7 @@ Rust 用服务凭据和 `x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexi
 
 开启翻译后模型在一次调用中为每条例句附上 `translation`。Agent 将结果拆为 `proposals.examples` 和 `proposals.translations`。译文的 `example` 为原始例句从零开始的索引，读取、排序或筛选后仍用该索引关联。输出超出数量、等级、词义范围或缺少所需译文时，本次生成标记失败，不追加模型调用。
 
-Rust 用服务凭据和 `x-tsz-next-section-candidates: v1`、`x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexicon/example-assistant`。传入重建的 `generation`、候选的 `source_run_id`、`target.index` 原始下标、当前副本 `current` 及与词形助手相同的提问字段。仅 `proposal` 可建议修改英文 `text`、CEFR 等级 `level` 或媒介语译文 `translation`。空译文传空字符串。每个字段仅可出现一次，`before` 须逐字匹配副本，`after` 须非空且与原值不同。推理前后检查来源，候选或所选行失效返回 `409 candidate_stale`。沿用词形助手的限额、幂等和计费规则。助手只给出建议，修改英文后须重新核对译文，人工确认后由后台保存。
+Rust 用服务凭据和 `x-tsz-next-section-candidates: v1`、`x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexicon/example-assistant`。传入重建的 `generation`、候选的 `source_run_id`、`target.index` 原始下标、当前副本 `current` 及与词形助手相同的提问字段。仅 `proposal` 可建议修改英文 `text`、CEFR 等级 `level` 或媒介语译文 `translation`。空译文传空字符串。每个字段仅可出现一次，`before` 须逐字匹配副本，`after` 须非空且与原值不同。推理前后检查来源，候选或所选行失效返回 `409 candidate_stale`。沿用词形助手的限额、幂等和计费规则。例句追问每次只派发一次。助手只给出建议，修改英文后须重新核对译文，人工确认后由后台保存。
 
 ### 词条助手
 

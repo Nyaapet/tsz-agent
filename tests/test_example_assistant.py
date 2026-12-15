@@ -237,3 +237,11 @@ async def test_stale_and_unknown_replies_do_not_trigger_another_charge(
         assert (bill.input_tokens, bill.output_tokens) == (15, 8)
     else:
         assert bill.estimated_cost_cny is None
+
+
+async def test_example_assistant_keeps_single_dispatch_on_malformed_json(chat):
+    client, body, _, calls, provider = chat
+    provider.replies = [("{", "stop")]
+    response = await client.post(PATH, json=body)
+    assert response.status_code == 503 and response.json()["code"] == "invalid_output"
+    assert len(calls) == 1

@@ -142,4 +142,6 @@ def validate_reply(
 
 
 def create() -> CandidateAssistant[FormAssistantInput, FormAssistantResult]:
-    return CandidateAssistant("form_assistant", INSTRUCTION, target_context, validate_reply)
+    return CandidateAssistant(
+        "form_assistant", INSTRUCTION, target_context, validate_reply, json_retries=2
+    )
