@@ -16,7 +16,7 @@ uv run --env-file .env alembic upgrade head
 uv run --env-file .env uvicorn tsz_agent.app:create_app --factory --host 127.0.0.1 --port 8390
 ```
 
-维护旧命题队列时，为实际选择的 DeepSeek、OpenCode 或 ChatGPT 配置凭据，再在另一终端启动 worker。
+旧命题队列默认通过 `DEEPSEEK_API_KEY` 直连 DeepSeek API 的 `deepseek-flash`。如已选择 ChatGPT，确认账号授权有效。维护此队列时，在另一终端启动 worker。
 
 ```sh
 uv run --env-file .env python -m tsz_agent.worker
@@ -42,7 +42,7 @@ Rust 提供当前的编辑者、草稿和词库参考，`POST /v2/lexicon/advanc
 
 ## 本机 ChatGPT 账号登录
 
-支持 DeepSeek、OpenCode 和个人 ChatGPT 账号并存。ChatGPT 通过官方 Sign in with ChatGPT 授权套餐调用，不需要 OpenAI API Key，也不读取 Codex 的登录凭据。配套后台在「个人设置 → 模型账号」管理账号，在「出题模型」测试和保存 Agent 模型配置。该配置用于旧命题队列，智能词库生成继续使用自己的 DeepSeek 配置。也可使用本机命令行管理账号。三端接口、权限与兼容说明见[后台登录接入记录](docs/features/chatgpt-admin/README.md)。
+支持直连 DeepSeek API 和个人 ChatGPT 账号并存。ChatGPT 通过官方 Sign in with ChatGPT 授权套餐调用，不需要 OpenAI API Key，也不读取 Codex 的登录凭据。配套后台在「个人设置 → 模型账号」管理账号，在「出题模型」测试和保存 Agent 模型配置。该配置用于旧命题队列，智能词库生成继续使用自己的 DeepSeek 配置。也可使用本机命令行管理账号。三端接口、权限与兼容说明见[后台登录接入记录](docs/features/chatgpt-admin/README.md)。
 
 ```sh
 uv run python -m tsz_agent.auth login chatgpt

@@ -2968,7 +2968,6 @@
             "default": "direct",
             "enum": [
               "direct",
-              "opencode",
               "chatgpt"
             ],
             "title": "Source",
@@ -3100,7 +3099,6 @@
             "default": "direct",
             "enum": [
               "direct",
-              "opencode",
               "chatgpt"
             ],
             "title": "Source",

@@ -18,14 +18,6 @@ from tsz_agent.chatgpt_auth import AuthStore
 from tsz_agent.clients.tsz import TaskError
 from tsz_agent.config import Settings
 from tsz_agent.models import chatgpt
-from tsz_agent.models.opencode import (
-    PROBE_OUTPUT_TOKENS,
-    SESSION_PROTOCOL,
-    OpenCodeRequestError,
-    client,
-    generate_text,
-    request,
-)
 from tsz_agent.schemas import ModelSelection, StrictModel
 
 if TYPE_CHECKING:
@@ -81,8 +73,6 @@ async def catalog(settings: Settings) -> tuple[list[ModelProbe], str]:
     models = [
         ModelProbe(name="deepseek-flash（直连）", enabled=bool(key and key.get_secret_value()))
     ]
-    native: list[Any] = []
-    integrations: list[Any] = []
     chatgpt_context: Any = None
     if settings.chatgpt_enabled:
         try:
@@ -114,59 +104,13 @@ async def catalog(settings: Settings) -> tuple[list[ModelProbe], str]:
             # A slow or unavailable personal provider must not hide other platforms.
             chatgpt_context = chatgpt_context or {}
             chatgpt_context["error"] = exc.code if isinstance(exc, TaskError) else "timeout"
-    if settings.opencode_server_url is not None:
-        try:
-            async with asyncio.timeout(5), client(settings) as http:
-                native = await request(http, "GET", "/api/model")
-                integrations = await request(http, "GET", "/api/integration")
-        except TimeoutError as exc:
-            raise TaskError("model_catalog_unavailable", retryable=True) from exc
-        if not isinstance(native, list) or not isinstance(integrations, list):
-            raise TaskError("model_catalog_invalid")
-        try:
-            models.extend(
-                ModelProbe(
-                    source="opencode",
-                    provider_id=m["providerID"],
-                    model_id=m["id"],
-                    name=m["name"],
-                    enabled=m["enabled"],
-                )
-                for m in native
-                if "text" in m["capabilities"]["output"]
-            )
-        except (ValueError, KeyError, TypeError) as exc:
-            raise TaskError("model_catalog_invalid") from exc
-    # Retain only an opaque fingerprint. Connection IDs detect Key replacement;
-    # tokens, headers, credential labels and upstream error messages are never stored.
-    connections = sorted(
-        (
-            p["id"],
-            list(
-                (
-                    c.get("type", ""),
-                    c.get("id", ""),
-                    c.get("name", ""),
-                    c.get("status", {}).get("status", ""),
-                )
-                for c in p.get("connections", [])
-            ),
-        )
-        for p in integrations
-    )
     context = fingerprint(
         {
             "models": [
                 m.model_dump(mode="json")
                 for m in sorted(models, key=lambda model: model.usage_model())
             ],
-            "connections": connections,
             "deepseek_key": fingerprint(key.get_secret_value()) if key else None,
-            "gateway": str(settings.opencode_server_url),
-            "gateway_protocol": SESSION_PROTOCOL,
-            "gateway_key": fingerprint(settings.opencode_server_password.get_secret_value())
-            if settings.opencode_server_password
-            else None,
             "chatgpt": chatgpt_context,
         }
     )
@@ -204,31 +148,24 @@ async def probe_one(settings: Settings, model: ModelProbe) -> ModelProbe:
                 result.http_status = 200
                 result.status = "available"
                 return result
-            elif model.source == "opencode":
-                async with client(settings) as http:
-                    await generate_text(http, model, PROMPT, max_output_tokens=PROBE_OUTPUT_TOKENS)
-                result.http_status = 200
-                result.status = "available"
+            key = settings.deepseek_api_key
+            if key is None or not key.get_secret_value():
+                result.error = "not_configured"
                 return result
-            else:
-                key = settings.deepseek_api_key
-                if key is None or not key.get_secret_value():
-                    result.error = "not_configured"
-                    return result
-                http = httpx.AsyncClient(
-                    base_url="https://api.deepseek.com",
-                    headers={"Authorization": "Bearer " + key.get_secret_value()},
-                    timeout=settings.request_timeout_seconds,
-                    follow_redirects=False,
-                    trust_env=False,
-                )
-                path = "/chat/completions"
-                body = {
-                    "model": model.model_id,
-                    "messages": [{"role": "user", "content": PROMPT}],
-                    "max_tokens": 16,
-                    "thinking": {"type": "disabled"},
-                }
+            http = httpx.AsyncClient(
+                base_url="https://api.deepseek.com",
+                headers={"Authorization": "Bearer " + key.get_secret_value()},
+                timeout=settings.request_timeout_seconds,
+                follow_redirects=False,
+                trust_env=False,
+            )
+            path = "/chat/completions"
+            body = {
+                "model": model.model_id,
+                "messages": [{"role": "user", "content": PROMPT}],
+                "max_tokens": 16,
+                "thinking": {"type": "disabled"},
+            }
             async with http:
                 async with http.stream("POST", path, json=body) as response:
                     result.http_status = response.status_code
@@ -253,13 +190,8 @@ async def probe_one(settings: Settings, model: ModelProbe) -> ModelProbe:
         result.error = "request_failed"
     except (ValueError, KeyError, TypeError, IndexError):
         result.error = "invalid_response"
-    except OpenCodeRequestError as exc:
-        result.http_status = exc.status_code
-        result.error = "request_failed"
     except TaskError as exc:
         if exc.code in {
-            "opencode_not_configured",
-            "opencode_budget_not_configured",
             "chatgpt_login_required",
             "chatgpt_plan_not_authorized",
             "chatgpt_not_configured",
@@ -268,7 +200,6 @@ async def probe_one(settings: Settings, model: ModelProbe) -> ModelProbe:
         elif exc.code in {
             "model_output_invalid",
             "model_response_empty",
-            "opencode_response_too_large",
         }:
             result.error = "invalid_response"
         elif isinstance(exc.__cause__, httpx.TimeoutException):

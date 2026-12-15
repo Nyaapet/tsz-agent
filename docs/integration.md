@@ -216,7 +216,11 @@ WHERE created_at >= now() - interval '24 hours';
 
 ## 模型探测与选择
 
-`GET /v1/model-probes` 读取目录及探测回执，`POST /v1/model-probes` 显式触发供应商调用。只有有效探测可以用于 `PUT /v1/model-selection`。选择保存在 Agent 数据库，旧命题任务创建时固定模型和账号，后续切换不影响已创建任务及其重试。模型来源为 `direct`、`opencode` 或 `chatgpt`，使用 `provider_id` 与 `model_id` 标记。智能词库板块和旧版词库助手读取各自的 DeepSeek 配置。
+`GET /v1/model-probes` 读取目录及探测回执，`POST /v1/model-probes` 显式触发供应商调用。只有有效探测可以用于 `PUT /v1/model-selection`。选择保存在 Agent 数据库，旧命题任务创建时固定模型和账号，后续切换不影响已创建任务及其重试。模型来源仅支持 `direct` 和 `chatgpt`，使用 `provider_id` 与 `model_id` 标记。智能词库板块和旧版词库助手读取各自的 DeepSeek 配置。
+
+默认选择为 `{"source":"direct","provider_id":"deepseek","model_id":"deepseek-flash"}`。API 和 worker 都通过 `DEEPSEEK_API_KEY` 直连 DeepSeek API。未提供密钥时，目录保留该模型并标记为禁用。探测可能消耗额度，读取目录和保存选择不会自动发起推理。
+
+[迁移 `0013_model_sources`](../migrations/versions/0013_model_sources.py) 将已退役的模型选择重置为默认值，保留已选的直连模型和 ChatGPT 账号，并清除涉及退役来源的探测批次。目录指纹已变，保存选择前须重新探测。已建任务保留原标识和账本，worker 对来源不再支持的任务返回 `model_unsupported` 并停止重试。发布顺序与回退限制见[部署说明](../deploy/README.md#迁移与恢复)。
 
 ### 本机 ChatGPT 套餐授权
 
@@ -227,21 +231,3 @@ OAuth 使用独立主机 ID、一次性 state/nonce、PKCE S256、loopback 回�
 调用仅发送官方个人授权通道接受的文本参数，等待 `response.completed`；`response.failed`、`response.incomplete` 或流中断不能视为成功。完整回执中的已知用量独立结算，包含无效输出及失败终态；缺少回执时继续保留预算占用。缓存字段缺失保持未知，费用为 `null`，不会按普通 API 单价推算套餐成本。预览不支持输出上限字段，因此预算预留不是供应商硬上限；只在已知超额时拒绝结果并阻止后续消费。超时与响应字节上限仍有效。
 
 这是 Agent 内部接口的枚举扩展；配套新版 tsz-rust/tsz 已同步 `chatgpt` 的严格枚举、生成契约和后台账号/模型设置入口。个人本机可通过命令行或配套后台使用，线上实例如需保持 ChatGPT 关闭，显式设置 `TSZ_AGENT_CHATGPT_ENABLED=false`。后台接口、混合版本兼容与实际验证边界见[接入记录](features/chatgpt-admin/README.md)。
-
-### OpenCode
-
-API 和 worker 使用同一私有 OpenCode 实例，通过 `TSZ_AGENT_OPENCODE_SERVER_URL` 和 `TSZ_AGENT_OPENCODE_SERVER_PASSWORD` 配置。服务商 Key 由 tsz-rust 代理保存到 OpenCode。
-
-OpenCode 调用先只读检查 `GET /api/info`，仅允许已核对的 v2.1.4，其他版本或无效版本响应在创建会话前直接拒绝。再通过 `POST /api/session` 创建临时会话，固定任务模型、`variant=default` 和内置 `build` agent，同时设置 `permissions=[{action:"*",resource:"*",effect:"ask"}]`，保留原生工具声明且不授予自动执行权限。核对服务端返回的模型及权限后，只调用 `POST /api/session/{id}/generate` 单次生成文本；该版本的此接口只收集文本，不调用工具执行器或进入工具循环。Agent 不调用 prompt、shell、execute 或权限批准接口，也不解释、执行返回的工具参数。不能把“工具声明存在”当成执行授权；文件、终端、网络等工具均不执行。供应商请求由 OpenCode 自身的原生网络客户端直连，Agent 不转发供应商 HTTP/TLS、不伪造工具或客户端身份。
-
-生成与复查分别使用独立会话，成功、错误及取消后均尝试删除；创建中取消会等待创建结束再清理，删除有独立超时，清理失败只记录安全错误码并拒绝将成功结果标记为通过。会话生成不追加对话历史，不复用其他任务的上下文。执行隔离依赖已核对的 v2.1.4 `session.generate` 语义，升级 OpenCode 前必须重跑原生离线验收；不能直接将它替换成会运行工具循环的接口。
-
-模型探测复用同一路径，生成协议版本纳入探测指纹，升级后旧探测结果失效；不会自动重新探测或切换模型。v2.1.4 的 `session.generate` 请求只接受提示词，输出上限通过原生插件应用，不向接口传无效的 `max_tokens` 参数。部署前将本仓 `src/tsz_agent/models/session_budget.js` 安装到该私有 OpenCode 实例的 `$XDG_CONFIG_HOME/opencode/plugins/session-budget.js`（未设置 XDG 时使用其配置目录）。仅支持 v2.1.4；插件必须在默认服务上下文中显示为 `tsz.agent.session-budget-v2 / active`，否则在创建会话及推理前返回 `opencode_budget_not_configured`。API/worker 镜像与插件须作为同一版本发布，不会由应用自动安装或更新插件。
-
-仅当任务固定模型为 `opencode/opencode/flint-40b-free` 时，单次生成/复查预留最多 32768 输出 token，任务总输出预算为 65536；HTTP 请求超时为 900 秒，任务整体超时为 1800 秒。策略按任务创建时保存的完整模型标识选择，后续全局切换不改变它；同名的其他供应商模型及其他 Flint ID 均不适用。其他模型仍为单次最多 3000，任务总预算与超时沿用原配置（默认 6000 token、请求 90 秒、任务 300 秒）。剩余预算更小时始终使用实际批准额度，未知用量继续占用预留，两次各预留 32768 后不能发出第三次调用。探测仍只用 256，沿用原探测超时，不套用长任务超时。额度写入临时会话的 `metadata.tszAgent`，创建后核对；插件在原生 `generate` hook 设置 `maxTokens`，并在最终 HTTP 请求发出前覆盖实际 token 字段，避免提供商 body 配置覆盖额度。支持 `max_tokens`、`max_completion_tokens`、`max_output_tokens` 或 `generationConfig.maxOutputTokens`，字段缺失或多个协议字段冲突时直接拒绝发送。插件只对完整匹配的 Flint 会话及实际请求模型接受大于 3000 的额度，其余模型仍拒绝高额度。插件不改变目标 URL、工具声明或 TLS 客户端，没有转发服务器；每个受控会话最多发出一次供应商请求，原生内部重试被阻止。附加工具执行前拒绝作为保护，正常调用仍只走不执行工具的 `session.generate`。
-
-Flint 的 32768 是包含思考与正文的共同额度，并不保证必然生成题目。此策略不尝试添加未经验证的关闭思考参数，继续使用 `variant=default`。原生插件协议升级为 `session-generate-budget-v4`，必须同步发布 v2 插件；旧插件在推理前被拒绝，旧探测回执失效且不自动重新探测。升级前排空已有任务，避免对旧任务混用预算或插件版本。
-
-HTTP 成功但正文为空或只有空白时返回独立的 `model_response_empty`，不将 reasoning 或工具参数当作正文，不自动重试。worker 将该失败使旧可用探测回执失效；迟到错误不会撤销更新的成功回执。账本记为已收到响应，Token/费用未知保持 null，未知用量仍占用预留额度。该接口不返回结束原因，不能仅凭空正文断言必然是 token 截断；非空但非法 JSON 仍返回 `model_output_invalid`。付费上限须在服务商设置。配套界面、发布与回退说明在 tsz 仓库 `docs/features/opencode-models/README.md`。
-
-离线原生验收可显式设置 `OPENCODE_TEST_BINARY=/absolute/path/to/opencode` 运行 `uv run pytest -q tests/test_opencode_runtime.py`，仅接受 v2.1.4。测试使用隔离的 HOME、配置、数据库及本地 HTTPS 假供应商，关闭模型目录联网刷新与自动升级；macOS 另限制进程只能连接 loopback。测试仅在该隔离进程中信任临时测试证书，不关闭 TLS 证书校验。验证 OpenCode 原生客户端直接建立 TLS、最终请求的上限等于批准额度（覆盖旧 body 配置）、仅 reasoning/截断且正文为空的回复被拒绝、会话身份与系统上下文正常、工具声明与普通 Build 会话完全一致；供应商返回已声明的文件或终端工具调用时，执行前探针始终为零、文件无变化、不产生工具循环的后续请求或待批准请求，且会话被删除。它不使用真实账户或模型，不证明免费模型实际可用。
