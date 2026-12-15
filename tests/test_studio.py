@@ -1067,3 +1067,32 @@ async def test_studio_estimate_accounts_for_model_framing_and_reasoning_prefix(s
         report = planned.json()
         assert report["fixed_tokens"] == report["sent_tokens"] == reference + overhead
     assert not provider.requests
+
+
+@pytest.mark.parametrize(
+    ("mode", "continuing", "suggest"),
+    [
+        ("chat", False, True),
+        ("chat", True, False),
+        ("template", False, False),
+        ("preview", False, False),
+    ],
+)
+async def test_studio_skill_suggestions_only_for_new_chat(studio, mode, continuing, suggest):
+    client, provider = studio
+    options = {"continuation": "上轮开头"} if continuing else {}
+    payload = chat(
+        mode=mode,
+        question="应该怎么处理这个词头？",
+        references=[{"name": "例文", "text": "执行 /publish bank"}],
+        **options,
+    )
+    response = await client.post(PATH, json=payload)
+    assert response.status_code == 200
+    assert len(provider.requests) == 1
+    system, user = json.loads(provider.requests[0].content)["messages"]
+    for command in ("/status", "/rules", "/preview", "/diagnose", "/review", "/diff", "/check"):
+        assert (command in system["content"]) is suggest
+    assert "/publish" not in system["content"]
+    assert json.loads(user["content"])["references"] == payload["references"]
+    assert json.loads(response.text.splitlines()[-1]) == {"type": "done"}
