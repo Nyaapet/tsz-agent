@@ -6,13 +6,15 @@ from dataclasses import dataclass, field
 from functools import cache
 from hashlib import sha256
 from importlib.resources import files
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import Field
 from tokenizers import Tokenizer
 
 from tsz_agent.clients.tsz import TaskError
 
 from . import gateway
+from .lexicon import Strict
 
 WINDOW = 1_048_576
 COMPRESS_AT = (9 * WINDOW + 9) // 10
@@ -32,11 +34,28 @@ _HIGHLIGHT = re.compile(
 _SENTENCE = re.compile(r"[^。！？!?\n；;]+[。！？!?\n；;]?")
 
 
+type Count = Annotated[int, Field(ge=0)]
+
+
+class StudioEstimate(Strict):
+    input_tokens: Count
+    sent_tokens: Count
+    compressed: bool
+    window_tokens: Count
+    output_tokens: Count
+    history_messages: Count
+    recent_messages: Count
+    excerpt_messages: Count
+    fixed_tokens: Count = Field(description="Input with empty history, including image allowance.")
+    image_tokens: Count = Field(description="Image allowance already included in fixed_tokens.")
+
+
 @dataclass(frozen=True)
 class PackedContext:
     text: str = field(repr=False)
     input_tokens: int
     sent_tokens: int
+    details: StudioEstimate | None = None
 
     def event(self) -> dict[str, Any]:
         return {
@@ -157,18 +176,47 @@ def _extract(messages: list[dict[str, str]], budget: int) -> list[dict[str, str]
     return [rows[i] for i in sorted(chosen)]
 
 
-def pack(instruction: str, context: dict[str, Any], images: int, json_mode: bool) -> PackedContext:
+def pack(
+    instruction: str,
+    context: dict[str, Any],
+    images: int,
+    json_mode: bool,
+    *,
+    details: bool = False,
+) -> PackedContext:
     text = gateway.encode_context(context)
     original = estimate(instruction, text, images, json_mode)
-    if original < COMPRESS_AT:
+    # A normal uncompressed dispatch needs no separate fixed-input tokenization.
+    if original < COMPRESS_AT and not details:
         return PackedContext(text, original, original)
+
+    history: list[dict[str, str]] = context["history"]
+    fixed = (
+        estimate(instruction, gateway.encode_context({**context, "history": []}), images, json_mode)
+        if history
+        else original
+    )
+
+    def packed(content: str, sent: int, recent_count: int, excerpt_count: int) -> PackedContext:
+        report = StudioEstimate(
+            input_tokens=original,
+            sent_tokens=sent,
+            compressed=sent < original,
+            window_tokens=WINDOW,
+            output_tokens=gateway.STUDIO_OUTPUT_LIMIT,
+            history_messages=len(history),
+            recent_messages=recent_count,
+            excerpt_messages=excerpt_count,
+            fixed_tokens=fixed,
+            image_tokens=images * IMAGE_ALLOWANCE,
+        )
+        return PackedContext(content, original, sent, report)
+
+    if original < COMPRESS_AT:
+        return packed(text, original, len(history), 0)
 
     # Never summarize the independent editing requirements, current task, rules,
     # sources, image names or explicit continuation. Keep the last exchange verbatim.
-    history: list[dict[str, str]] = context["history"]
-    fixed = estimate(
-        instruction, gateway.encode_context({**context, "history": []}), images, json_mode
-    )
     if len(history) <= 2 or fixed >= TARGET:
         raise TaskError("context_limit")
     costs = _costs([gateway.encode_context(row) for row in history])
@@ -183,9 +231,15 @@ def pack(instruction: str, context: dict[str, Any], images: int, json_mode: bool
     excerpts = _extract(history[:cutoff], TARGET - fixed - recent - 128)
     if not excerpts:
         raise TaskError("context_limit")
-    projected = {**context, "history": history[cutoff:], "earlier_excerpts": excerpts}
+    # Keep both history blocks together, ahead of the word-specific suffix.
+    projected: dict[str, Any] = {}
+    for key, value in context.items():
+        if key == "history":
+            projected["earlier_excerpts"] = excerpts
+            value = history[cutoff:]
+        projected[key] = value
     sent_text = gateway.encode_context(projected)
     sent = estimate(instruction, sent_text, images, json_mode)
     if sent > min(TARGET, WINDOW - gateway.STUDIO_OUTPUT_LIMIT):
         raise TaskError("context_limit")
-    return PackedContext(sent_text, original, sent)
+    return packed(sent_text, sent, len(history) - cutoff, len(excerpts))

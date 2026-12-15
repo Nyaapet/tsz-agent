@@ -73,9 +73,13 @@ async def store() -> AsyncIterator[Store]:
         pytest.fail("tests only accept loopback /tsz_agent_test; never use a business database")
     result = Store(url)
     async with result.sessions.begin() as session:
+        # A pending supervisor settlement must not outlive its associated test bill.
         await session.execute(
             text(
-                "TRUNCATE agent_example_review_items, agent_example_review_batches, agent_lexicon_dictionary_materials, agent_model_setting, agent_model_calls, agent_review_events, agent_review_current, agent_runs"
+                "TRUNCATE agent_lexicon_candidates, agent_supervisor_runs, "
+                "agent_example_review_items, agent_example_review_batches, "
+                "agent_lexicon_dictionary_materials, agent_model_setting, agent_model_calls, "
+                "agent_review_events, agent_review_current, agent_runs"
             )
         )
     yield result

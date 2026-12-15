@@ -15,11 +15,12 @@ import httpx
 from anyio import CancelScope, CapacityLimiter, to_thread
 from pydantic import Field, PrivateAttr, model_validator
 from pydantic.json_schema import SkipJsonSchema
+from sqlalchemy import select
 
 from tsz_agent.clients.tsz import TaskError
 from tsz_agent.config import Settings
-from tsz_agent.schemas import ModelSelection
-from tsz_agent.storage import Conflict, Store, digest
+from tsz_agent.schemas import ModelCallMetrics, ModelSelection
+from tsz_agent.storage import Conflict, ModelCall, Store, digest
 
 from . import gateway, runtime, studio_context
 from .lexicon import Strict
@@ -75,10 +76,10 @@ GRADED_PROFILE = GRADED_SIGNATURE + (
     "示意级别不可照抄，不能代替六档改写。"
     "\n例句。每义至少一个自然例句，英文实际包含目标词或正确词形，只体现本义项，译文准确。"
     "场景和搭配写在 examples[].scene，不另设场景表。例句若实际体现另一意义，移至相应义项，不能混写。"
-    "\n逐条核查。输出前逐义逐档对照 requirements 提供的禁词及词形清单检查 definitions 的每条英文释义。"
-    "无论是否提供清单，程序都会拒绝含目标词或其任一屈折形式的释义，包括不规则词形。"
-    "忽略大小写、按整词检查，跨词性、括号及举例也不能例外。即使目标词转作其他词性的宾语、主语或修饰语，"
-    "也须用不含禁词的同义短语改写并逐词复查，不能只写待核。禁词约束仅针对释义，不妨碍例句使用目标词。"
+    "\n逐条核查。first_requirement（如有）仍是用户 requirements 的首项。逐义逐档对照禁词及词形清单检查 definitions。"
+    "即使无清单，程序也会拒绝含目标词或其任一屈折形式（含不规则词形）的释义。"
+    "忽略大小写，整词匹配，跨词性、括号、举例及作主语、宾语或修饰语均无例外。"
+    "用无禁词的同义短语改写并逐词复查，不能只写待核。禁词只限释义，不限例句。"
     "逐项检查所有 id 不重复，每个 ref 均指向本条例句所在义项的真实 id，纠正悬空或跨义项引用。"
     "检查过程不输出。不编造来源或认证等级，不声称可直接入库。"
 )
@@ -105,6 +106,8 @@ TASKS = {
         "仅提供预览，不改写规则。"
     ),
 }
+# The existing Admin prepends its per-word guard to chronological requirements.
+WORD_GUARD = "自动校验提示（只针对本轮英文释义）：definitions 内任何位置不得出现以下独立单词或词组（不分大小写）："
 GRADED_PREVIEW = (
     "按规则试生成分级词条，覆盖请求指定的每个词性。完整结果严格为一个 JSON 对象，"
     "不加 Markdown、解释、统计或自评。旧模板中的同义字段按以下结构统一命名。" + GRADED_PROFILE
@@ -197,6 +200,10 @@ class StudioChat(Strict):
     )
     mode: Literal["chat", "template", "preview"]
 
+    @property
+    def json_mode(self) -> bool:
+        return self.graded and self.continuation is None
+
     @model_validator(mode="after")
     def validate_scope(self) -> Self:
         if not self.request_id.int or not self.actor_id.int:
@@ -214,26 +221,120 @@ class StudioChat(Strict):
         return self
 
 
-def _prepare(
-    settings: Settings, body: StudioChat, model: ModelSelection, json_mode: bool
-) -> tuple[str, str, studio_context.PackedContext]:
+class StudioReceiptInput(Strict):
+    actor_id: UUID
+    request_id: UUID
+
+    @model_validator(mode="after")
+    def validate_identity(self) -> Self:
+        if not self.actor_id.int or not self.request_id.int:
+            raise ValueError("invalid identity")
+        return self
+
+
+class StudioReceipt(Strict):
+    request_id: UUID
+    call_id: UUID | None
+    input_tokens: studio_context.Count | None
+    output_tokens: studio_context.Count | None
+    cache_hit_tokens: studio_context.Count | None
+    cache_miss_tokens: studio_context.Count | None
+    duration_ms: studio_context.Count | None
+
+
+async def read_receipt(store: Store, body: StudioReceiptInput) -> StudioReceipt | None:
+    async with store.sessions.begin() as db:
+        # Keep the same run -> call lock order as finish_direct. Scope the row
+        # before replaying any journal, including on concurrent receipt reads.
+        run = await db.scalar(
+            select(runtime.SupervisorRun)
+            .where(
+                runtime.SupervisorRun.id == body.request_id,
+                runtime.SupervisorRun.actor == body.actor_id,
+                runtime.SupervisorRun.version == runtime.STUDIO_VERSION,
+            )
+            .with_for_update()
+        )
+        if run is None:
+            return None
+        # The direct-call reservation is the only link to the shared assistant ledger.
+        # A newly admitted request can have no reservation yet. Never guess by timestamp.
+        ids = run.receipts.get("_direct_call_ids", [])
+        call = None
+        if ids:
+            if len(ids) != 1:
+                return None
+            call = await db.scalar(
+                select(ModelCall)
+                .where(
+                    ModelCall.id == UUID(ids[0]),
+                    ModelCall.purpose == "assistant",
+                    ModelCall.run_id.is_(None),
+                )
+                .with_for_update()
+            )
+            if call is None or (call.metrics and call.metrics.get("phase") != "assistant"):
+                return None
+        if "_direct_finalization" in run.receipts:
+            await runtime.reconcile_direct_run(db, run)
+            if call is not None:
+                await db.flush()
+                await db.refresh(call)
+        metrics = ModelCallMetrics.model_validate(call.metrics) if call and call.metrics else None
+        return StudioReceipt(
+            request_id=body.request_id,
+            call_id=call.id if call else None,
+            input_tokens=call.input_tokens if call else None,
+            output_tokens=call.output_tokens if call else None,
+            cache_hit_tokens=metrics.cache_hit_tokens if metrics else None,
+            cache_miss_tokens=metrics.cache_miss_tokens if metrics else None,
+            duration_ms=round(metrics.duration_ms) if metrics else None,
+        )
+
+
+def _pack(
+    body: StudioChat, json_mode: bool, *, details: bool = False
+) -> tuple[str, studio_context.PackedContext]:
     instruction = INSTRUCTION + (GRADED_PREVIEW if body.graded else TASKS[body.mode])
-    context = body.model_dump(
-        include={
-            "question",
-            "history",
-            "references",
-            "instructions",
-            "requirements",
-            "continuation",
-        }
-    )
+    # User data never goes into the system message. Serialize the shared prefix
+    # explicitly, independent of the incoming JSON order or model field order.
+    data = body.model_dump(include={"references", "history"})
+    context: dict[str, Any] = {"instructions": body.instructions, "references": data["references"]}
     if body.continuation is not None:
         instruction += CONTINUE
-    request_scope = body.model_dump(mode="json", exclude={"images", "context_report"})
     if body.images:
         instruction += VISION_INSTRUCTION
         context["image_names"] = [image.name for image in body.images]
+    requirements = body.requirements
+    guard = None
+    if body.graded and requirements and requirements[0].startswith(WORD_GUARD):
+        guard, requirements = requirements[0], requirements[1:]
+    if requirements:
+        context["requirements"] = requirements
+    context["history"] = data["history"]
+    if guard:
+        context["first_requirement"] = guard
+    context["question"] = body.question
+    if body.continuation is not None:
+        context["continuation"] = body.continuation
+    return instruction, studio_context.pack(
+        instruction, context, len(body.images), json_mode, details=details
+    )
+
+
+async def estimate(body: StudioChat) -> studio_context.StudioEstimate:
+    _, packed = await to_thread.run_sync(
+        lambda: _pack(body, body.json_mode, details=True), limiter=_PACKING_SLOTS
+    )
+    assert packed.details is not None
+    return packed.details
+
+
+def _prepare(
+    settings: Settings, body: StudioChat, model: ModelSelection, json_mode: bool
+) -> tuple[str, str, studio_context.PackedContext]:
+    request_scope = body.model_dump(mode="json", exclude={"images", "context_report"})
+    if body.images:
         request_scope["images"] = [
             {"name": image.name, "sha256": image._digest} for image in body.images
         ]
@@ -244,18 +345,15 @@ def _prepare(
             "endpoint": settings.supervisor_model_url,
         }
     )
-    return (
-        fingerprint,
-        instruction,
-        studio_context.pack(instruction, context, len(body.images), json_mode),
-    )
+    instruction, packed = _pack(body, json_mode)
+    return fingerprint, instruction, packed
 
 
 async def start(store: Store, settings: Settings, body: StudioChat) -> AsyncIterator[str]:
     model = gateway.supervisor_selection(settings)
     if model is None:
         raise TaskError("generation_unavailable", retryable=True)
-    json_mode = body.graded and body.continuation is None
+    json_mode = body.json_mode
     fingerprint, instruction, packed = await to_thread.run_sync(
         _prepare, settings, body, model, json_mode, limiter=_PACKING_SLOTS
     )

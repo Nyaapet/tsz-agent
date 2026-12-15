@@ -127,8 +127,7 @@ async def claim[K: str](
             db.add(run)
         elif run.fingerprint != fingerprint or run.version != version:
             raise Conflict("run_scope_changed")
-        if (finalization := run.receipts.get("_direct_finalization")) is not None:
-            await _apply_direct_finish(db, run, finalization)
+        await reconcile_direct_run(db, run)
         view = type(initial).model_validate(run.view)
         for step in view.steps:
             if step.state == "running":
@@ -292,6 +291,12 @@ async def _apply_direct_finish(
     run.receipts = active
 
 
+async def reconcile_direct_run(db: AsyncSession, run: SupervisorRun) -> None:
+    """Finish only this journal entry. The caller must hold the run's row lock."""
+    if (finalization := run.receipts.get("_direct_finalization")) is not None:
+        await _apply_direct_finish(db, run, finalization)
+
+
 async def reconcile_direct_finalizations(store: Store) -> None:
     """Apply durable outcomes even if the caller cannot replay the original draft."""
     try:
@@ -307,7 +312,7 @@ async def reconcile_direct_finalizations(store: Store) -> None:
                     )
                     if run is None:
                         break
-                    await _apply_direct_finish(db, run, run.receipts["_direct_finalization"])
+                    await reconcile_direct_run(db, run)
     except TimeoutError:
         # A later ledger read can finish this same journal entry.
         return
