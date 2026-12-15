@@ -4503,12 +4503,20 @@
             "title": "Mode",
             "type": "string"
           },
+          "model": {
+            "$ref": "#/components/schemas/StudioModel",
+            "default": "deepseek-flash"
+          },
           "question": {
             "maxLength": 4000,
             "minLength": 1,
             "pattern": "\\S",
             "title": "Question",
             "type": "string"
+          },
+          "reasoning_effort": {
+            "$ref": "#/components/schemas/StudioEffort",
+            "default": "none"
           },
           "references": {
             "description": "24000 text characters total.",
@@ -4548,6 +4556,15 @@
         ],
         "title": "StudioChat",
         "type": "object"
+      },
+      "StudioEffort": {
+        "enum": [
+          "none",
+          "low",
+          "high",
+          "max"
+        ],
+        "type": "string"
       },
       "StudioEstimate": {
         "additionalProperties": false,
@@ -4650,6 +4667,13 @@
         ],
         "title": "StudioMessage",
         "type": "object"
+      },
+      "StudioModel": {
+        "enum": [
+          "deepseek-flash",
+          "deepseek-v4-pro"
+        ],
+        "type": "string"
       },
       "StudioReceipt": {
         "additionalProperties": false,

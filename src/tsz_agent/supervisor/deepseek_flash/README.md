@@ -28,3 +28,7 @@ license_path.write_text(license_path.read_text().rstrip() + "\n")
 source.unlink()
 PY
 ```
+
+## 工作台模型与推理开销
+
+2026-12-15 核对 [Flash 编码](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/encoding/encoding.py) 和 [V4 Pro 编码](https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro/blob/b5968e9190ef611bbf34a7229255be88a0e937c1/encoding/encoding_dsv4.py)。两份 tokenizer.json 的 model 相同，附加标记有差异。复用本地词表，用同一分词器单独计算官方强度前缀的长度。Flash 的低、高、最高分别将 50、75、100 代入 REASONING_EFFORT_TEMPLATE，均为 25 token。Pro 无单独的 System 标记，减去 1 token，仅最高强度额外加上 REASONING_EFFORT_MAX 的 79 token。开启和关闭思考的结尾标记各 1 token。供应商服务包装与分词边界可能变化，展示值为估算，实际用量取调用回执。
