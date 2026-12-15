@@ -183,19 +183,27 @@ def pack(
     json_mode: bool,
     *,
     details: bool = False,
+    model: gateway.StudioModel = "deepseek-flash",
+    reasoning_effort: gateway.StudioEffort = "none",
 ) -> PackedContext:
     text = gateway.encode_context(context)
-    original = estimate(instruction, text, images, json_mode)
+    # Offsets relative to non-thinking Flash. Both thinking markers cost one
+    # token. Pro omits the system marker. See deepseek_flash/README.md.
+    if model == "deepseek-v4-pro":
+        overhead = (79 if reasoning_effort == "max" else 0) - 1
+    else:
+        overhead = 0 if reasoning_effort == "none" else 25
+
+    def measure(content: str) -> int:
+        return estimate(instruction, content, images, json_mode) + overhead
+
+    original = measure(text)
     # A normal uncompressed dispatch needs no separate fixed-input tokenization.
     if original < COMPRESS_AT and not details:
         return PackedContext(text, original, original)
 
     history: list[dict[str, str]] = context["history"]
-    fixed = (
-        estimate(instruction, gateway.encode_context({**context, "history": []}), images, json_mode)
-        if history
-        else original
-    )
+    fixed = measure(gateway.encode_context({**context, "history": []})) if history else original
 
     def packed(content: str, sent: int, recent_count: int, excerpt_count: int) -> PackedContext:
         report = StudioEstimate(
@@ -239,7 +247,7 @@ def pack(
             value = history[cutoff:]
         projected[key] = value
     sent_text = gateway.encode_context(projected)
-    sent = estimate(instruction, sent_text, images, json_mode)
+    sent = measure(sent_text)
     if sent > min(TARGET, WINDOW - gateway.STUDIO_OUTPUT_LIMIT):
         raise TaskError("context_limit")
     return packed(sent_text, sent, len(history) - cutoff, len(excerpts))

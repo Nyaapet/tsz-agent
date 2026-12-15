@@ -19,7 +19,7 @@ from sqlalchemy import select
 
 from tsz_agent.clients.tsz import TaskError
 from tsz_agent.config import Settings
-from tsz_agent.schemas import ModelCallMetrics, ModelSelection
+from tsz_agent.schemas import ModelCallMetrics
 from tsz_agent.storage import Conflict, ModelCall, Store, digest
 
 from . import gateway, runtime, studio_context
@@ -199,6 +199,8 @@ class StudioChat(Strict):
         default=False, strict=True, description="Emit a context estimate before the first delta."
     )
     mode: Literal["chat", "template", "preview"]
+    model: gateway.StudioModel = "deepseek-flash"
+    reasoning_effort: gateway.StudioEffort = Field(default="none", exclude_if=lambda v: v == "none")
 
     @property
     def json_mode(self) -> bool:
@@ -210,6 +212,8 @@ class StudioChat(Strict):
             raise ValueError("invalid identity")
         if sum(len(ref.text) for ref in self.references) > 24000:
             raise ValueError("references too long")
+        if self.images and self.model != "deepseek-flash":
+            raise ValueError("images require deepseek-flash")
         if sum(image._size for image in self.images) > TOTAL_IMAGE_LIMIT:
             raise ValueError("images too large")
         if sum(map(len, self.requirements)) > 1_048_576:
@@ -318,7 +322,13 @@ def _pack(
     if body.continuation is not None:
         context["continuation"] = body.continuation
     return instruction, studio_context.pack(
-        instruction, context, len(body.images), json_mode, details=details
+        instruction,
+        context,
+        len(body.images),
+        json_mode,
+        details=details,
+        model=body.model,
+        reasoning_effort=body.reasoning_effort,
     )
 
 
@@ -331,9 +341,9 @@ async def estimate(body: StudioChat) -> studio_context.StudioEstimate:
 
 
 def _prepare(
-    settings: Settings, body: StudioChat, model: ModelSelection, json_mode: bool
+    settings: Settings, body: StudioChat, json_mode: bool
 ) -> tuple[str, str, studio_context.PackedContext]:
-    request_scope = body.model_dump(mode="json", exclude={"images", "context_report"})
+    request_scope = body.model_dump(mode="json", exclude={"images", "context_report", "model"})
     if body.images:
         request_scope["images"] = [
             {"name": image.name, "sha256": image._digest} for image in body.images
@@ -341,7 +351,7 @@ def _prepare(
     fingerprint = digest(
         {
             "request": request_scope,
-            "model": model.usage_model(),
+            "model": body.model,
             "endpoint": settings.supervisor_model_url,
         }
     )
@@ -350,12 +360,11 @@ def _prepare(
 
 
 async def start(store: Store, settings: Settings, body: StudioChat) -> AsyncIterator[str]:
-    model = gateway.supervisor_selection(settings)
-    if model is None:
+    if gateway.supervisor_selection(settings) is None:
         raise TaskError("generation_unavailable", retryable=True)
     json_mode = body.json_mode
     fingerprint, instruction, packed = await to_thread.run_sync(
-        _prepare, settings, body, model, json_mode, limiter=_PACKING_SLOTS
+        _prepare, settings, body, json_mode, limiter=_PACKING_SLOTS
     )
     initial = runtime.Execution[str](
         run_id=body.request_id,
@@ -368,7 +377,7 @@ async def start(store: Store, settings: Settings, body: StudioChat) -> AsyncIter
         fingerprint,
         runtime.STUDIO_VERSION,
         initial,
-        {"model": model.usage_model(), "max_tokens": gateway.STUDIO_OUTPUT_LIMIT},
+        {"model": body.model, "max_tokens": gateway.STUDIO_OUTPUT_LIMIT},
         run_limit=settings.supervisor_run_limit,
         lease_seconds=gateway.STUDIO_TIMEOUT + 15,
     )
@@ -381,7 +390,8 @@ async def start(store: Store, settings: Settings, body: StudioChat) -> AsyncIter
     return _respond(
         store,
         settings,
-        model,
+        body.model,
+        body.reasoning_effort,
         view,
         instruction,
         packed,
@@ -394,7 +404,8 @@ async def start(store: Store, settings: Settings, body: StudioChat) -> AsyncIter
 async def _respond(
     store: Store,
     settings: Settings,
-    model: ModelSelection,
+    model: gateway.StudioModel,
+    reasoning_effort: gateway.StudioEffort,
     view: runtime.Execution[str],
     instruction: str,
     packed: studio_context.PackedContext,
@@ -419,7 +430,7 @@ async def _respond(
                 SECTION,
                 len(instruction.encode()) + len(packed.text.encode()),
                 gateway.STUDIO_OUTPUT_LIMIT,
-                model.usage_model(),
+                model,
                 call_id=call_id,
             )
             if reserved is None:
@@ -436,6 +447,7 @@ async def _respond(
                     receipt,
                     image_urls,
                     json_mode=json_mode,
+                    reasoning_effort=reasoning_effort,
                 )
             ) as stream:
                 async for text in stream:

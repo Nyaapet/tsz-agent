@@ -69,7 +69,7 @@ class Provider(httpx.AsyncByteStream):
         return httpx.Response(200, stream=self, headers={"Content-Type": "text/event-stream"})
 
     async def __aiter__(self):
-        first = event(self.first)
+        first = event(self.first, model=json.loads(self.requests[-1].content)["model"])
         split = first.index(json.dumps(self.first, ensure_ascii=False)[1:-1].encode()) + 1
         yield first[:split]
         yield first[split:]
@@ -124,6 +124,10 @@ async def test_studio_requires_service_identity_enabled_model_and_bounded_input(
         {"references": [{"name": "abc", "text": "x" * 8001}] * 3},
         {"references": body["references"] * 9},
         {"model": "client-specified"},
+        {"model": None},
+        {"reasoning_effort": "medium"},
+        {"reasoning_effort": None},
+        {"model": "deepseek-v4-pro", "images": [picture("a", PNG)]},
         {"mode": "publish"},
     ):
         assert (await client.post(PATH, json={**body, **invalid})).status_code == 422
@@ -149,6 +153,7 @@ async def test_studio_mode_is_server_controlled_and_private_data_is_not_stored(s
         data = json.loads(req.content)
         assert data["stream"] and data["stream_options"]["include_usage"]
         assert data["model"] == "deepseek-flash" and data["max_tokens"] == 8192
+        assert data["thinking"] == {"type": "disabled"} and "reasoning_effort" not in data
         assert req.extensions["timeout"]["read"] == 150
         assert "response_format" not in data
         system, user = data["messages"]
@@ -999,3 +1004,66 @@ async def test_studio_uncompressed_dispatch_tokenizes_once_with_history(studio, 
     assert counted == [report["sent_tokens"]]
     detail = (await client.post(ESTIMATE, json=body)).json()
     assert detail["sent_tokens"] == report["sent_tokens"] > detail["fixed_tokens"]
+
+
+@pytest.mark.parametrize(
+    "model,effort",
+    [
+        ("deepseek-flash", "low"),
+        ("deepseek-v4-pro", "max"),
+        ("deepseek-v4-pro", "high"),
+        ("deepseek-v4-pro", "none"),
+    ],
+)
+async def test_studio_model_and_reasoning_are_bound_to_dispatch(studio, store, model, effort):
+    client, provider = studio
+    body = chat(model=model, reasoning_effort=effort)
+    assert (await client.post(ESTIMATE, json=body)).status_code == 200
+    assert not provider.requests
+    provider.tail = (
+        event("private", model=model).replace(b'"content"', b'"reasoning_content"')
+        + event("好", model=model, finish="stop")
+        + event(model=model, usage={"prompt_tokens": 42, "completion_tokens": 17})
+        + DONE
+    )
+    response = await client.post(PATH, json=body)
+    assert [json.loads(line) for line in response.iter_lines()] == [
+        {"type": "delta", "text": "你"},
+        {"type": "delta", "text": "好"},
+        {"type": "done"},
+    ]
+    data = json.loads(provider.requests[0].content)
+    assert data["model"] == model
+    if effort == "none":
+        assert data["thinking"] == {"type": "disabled"} and "reasoning_effort" not in data
+    else:
+        assert data["thinking"] == {"type": "enabled"} and data["reasoning_effort"] == effort
+    async with store.sessions() as db:
+        call = (await db.scalars(select(ModelCall))).one()
+        assert (call.model, call.input_tokens, call.output_tokens) == (model, 42, 17)
+    for changes in (
+        {"model": "deepseek-flash" if model.endswith("pro") else "deepseek-v4-pro"},
+        {"reasoning_effort": "low" if effort != "low" else "high"},
+    ):
+        changed = await client.post(PATH, json={**body, **changes})
+        assert changed.status_code == 409 and changed.json()["code"] == "run_scope_changed"
+    assert len(provider.requests) == 1
+
+
+async def test_studio_estimate_accounts_for_model_framing_and_reasoning_prefix(studio):
+    client, provider = studio
+    body = chat(history=[])
+    reference = (await client.post(ESTIMATE, json=body)).json()["sent_tokens"]
+    for model, effort, overhead in (
+        ("deepseek-flash", "none", 0),
+        ("deepseek-flash", "low", 25),
+        ("deepseek-flash", "max", 25),
+        ("deepseek-v4-pro", "high", -1),
+        ("deepseek-v4-pro", "max", 78),
+    ):
+        planned = await client.post(
+            ESTIMATE, json={**body, "model": model, "reasoning_effort": effort}
+        )
+        report = planned.json()
+        assert report["fixed_tokens"] == report["sent_tokens"] == reference + overhead
+    assert not provider.requests

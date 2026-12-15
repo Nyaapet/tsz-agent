@@ -9,7 +9,7 @@ import ssl
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Protocol
+from typing import Any, Literal, Protocol
 
 import httpx
 from openai import AsyncOpenAI
@@ -21,6 +21,8 @@ from tsz_agent.config import Settings
 from tsz_agent.schemas import ModelSelection
 
 OUTPUT_LIMIT = 2400
+type StudioModel = Literal["deepseek-flash", "deepseek-v4-pro"]
+type StudioEffort = Literal["none", "low", "high", "max"]
 STUDIO_OUTPUT_LIMIT = 8192
 STUDIO_TIMEOUT = 150
 logger = logging.getLogger(__name__)
@@ -435,7 +437,7 @@ async def _stream_events(response: httpx.Response) -> AsyncGenerator[dict[str, A
 
 async def stream_text(
     settings: Settings,
-    selection: ModelSelection,
+    model: StudioModel,
     instruction: str,
     text: str,
     char_limit: int,
@@ -443,10 +445,17 @@ async def stream_text(
     image_urls: list[str],
     *,
     json_mode: bool,
+    reasoning_effort: StudioEffort,
 ) -> AsyncGenerator[str]:
     """Forward only answer text. Keep known usage even if the answer cannot be accepted."""
     url, key = _direct_url(settings), settings.deepseek_api_key
-    if url is None or key is None or selection != supervisor_selection(settings):
+    if (
+        url is None
+        or key is None
+        or supervisor_selection(settings) is None
+        or model not in ("deepseek-flash", "deepseek-v4-pro")
+        or (image_urls and model != "deepseek-flash")
+    ):
         raise DirectProviderError("provider_error", not_sent=True)
     user_content: str | list[dict[str, Any]] = text
     if image_urls:
@@ -455,8 +464,8 @@ async def stream_text(
             {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}}
             for data_url in image_urls
         )
-    payload = {
-        "model": selection.model_id,
+    payload: dict[str, Any] = {
+        "model": model,
         "messages": [
             {"role": "system", "content": instruction},
             {"role": "user", "content": user_content},
@@ -466,6 +475,9 @@ async def stream_text(
         "stream": True,
         "stream_options": {"include_usage": True},
     }
+    if reasoning_effort != "none":
+        payload["thinking"] = {"type": "enabled"}
+        payload["reasoning_effort"] = reasoning_effort
     if json_mode:
         payload["response_format"] = {"type": "json_object"}
     headers = {
@@ -490,11 +502,11 @@ async def stream_text(
         if response.headers.get("Content-Encoding", "identity").lower() != "identity":
             raise ValueError("stream_encoding")
         async for event in _stream_events(response):
-            if event.get("model") != selection.model_id:
+            if event.get("model") != model:
                 invalid = True
                 receipt["model"] = None
             else:
-                receipt.setdefault("model", selection.model_id)
+                receipt.setdefault("model", model)
             if event.get("usage") is not None:
                 usage = _usage(event["usage"])
                 if (usage["output_tokens"] or 0) > STUDIO_OUTPUT_LIMIT:

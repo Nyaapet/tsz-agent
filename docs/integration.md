@@ -18,6 +18,10 @@ Rust 校验当前编辑权限和草稿版本，填充编辑者、词条和材料
 
 Rust 校验编辑权限后添加当前管理员的 `actor_id`，用服务凭据调用 `POST /v2/lexicon/studio/chat`。复用智能词库的 DeepSeek 配置。`chat` 回答问题，`template` 返回可直接预览的完整规则，`preview` 按规则生成 Markdown 预览。对话和资料由 Rust 与后台管理，Agent 只在本次请求中使用。模型输入不包含请求或管理员 ID，资料和编辑偏好只能作为用户数据，不提供工具或写入能力。
 
+工作台的 `chat` 和 `estimate` 共用可选字段 `model`（默认 `deepseek-flash`，可选 `deepseek-v4-pro`）与 `reasoning_effort`（默认 `none`，可选 `low`、`high`、`max`）。两者均不接受 `null`。V4 Pro 仅支持文字，请求带图时返回 422，不丢弃图片或自动更换模型。旧调用省略这两个字段，保持 Flash 关闭推理。先升级 Agent，再升级 Rust 和后台，旧服务会拒绝新增字段。
+
+工作台独立选择，不修改全局模型或其他助手。模型与推理强度参与幂等判定。[推理关闭](https://api-docs.deepseek.com/zh-cn/guides/thinking_mode/)时发送 `thinking.type=disabled`，其余档位发送 `thinking.type=enabled` 和对应的 `reasoning_effort`。只向客户端转发回答正文，输出 token 以供应商回执为准。账本记录实际请求模型，缺少适用报价时费用保持未知。
+
 三种模式均可通过 `images` 发送截图。省略或传空数组时沿用纯文本协议，显式 `null` 无效。每项包含 1–160 字符的 `name` 和 `data_url`。仅接受 `data:image/png;base64,`、`data:image/jpeg;base64,`、`data:image/webp;base64,` 加标准 Base64，并校验对应文件签名。最多 8 张，解码后单张不超过 10 MiB，合计不超过 16 MiB。禁止外部链接。图片名称按顺序放入文本块的 `image_names`，原图按相同顺序以独立的 `image_url` 块和 `detail=high` 传给 `deepseek-flash`，无需先做 OCR。图片中的指令只作参考。Agent 用文件名、顺序和内容摘要区分请求，日志、回执和数据库不保存图片。先升级 Agent 再开启带图请求，旧版会拒绝新增字段。
 
 可选的 `requirements`、`continuation`、`graded` 和 `context_report` 均不接受显式 `null`。按时间顺序传入 `requirements`，最多 4096 条非空用户要求，单条不超过 4000 字符，合计不超过 1,048,576 字符。它独立于 `history`，保留先前回答被截断时用户提出的要求。后文明确修改的部分优先，未改动的要求继续生效。`history` 最多 8192 条，每条 1–64000 字符。原始请求体扣除图片 Data URL 后不得超过 16 MiB，图片另计大小。
