@@ -26,6 +26,12 @@ Rust 校验编辑权限后添加当前管理员的 `actor_id`，用服务凭据�
 
 估计输入达到 943,719 token（90% 向上取整）时，Agent 在后台线程本地提取较早轮次的重点，优先保留修订、明确要求和决定，去重后按原顺序附在 `earlier_excerpts`。近期原文、当前问题、规则、独立要求、资料和续写前缀保留不变。只调整本次模型输入，原始档案不变，不增加模型调用。重新计量后最多发送 786,432 token（75%），并为输出留足 8192 token。若无法保留必要内容或传输超限，在派发前返回 HTTP 422 `context_limit`，不静默丢弃当前要求。
 
+模型输入先放模式指令，用户 JSON 依次放编辑规则、资料、所选图名、共用要求和历史，再放逐词禁词、本次问题和续写前缀。仅分级预览会把后台放在要求首位的自动校验提示移到用户 JSON 的 `first_requirement`，语义上仍作为 `requirements` 的第一项。用户数据不会提升为系统指令。请求身份仍取原始要求和资料顺序，旧客户端无需调整。
+
+`POST /v2/lexicon/studio/estimate` 接收与 `chat` 相同的请求和服务鉴权，在本地按同一逻辑组装、分词和压缩，无需模型密钥，不创建任务、不预留额度、不写账本。响应中的 `input_tokens`、`sent_tokens` 和 `compressed` 与流首行含义一致。`window_tokens` 和 `output_tokens` 分别是窗口和预留输出。`history_messages` 是原始消息数，`recent_messages` 是保留原文数，`excerpt_messages` 是实际送出的去重摘录数。`fixed_tokens` 是清空历史后的完整输入量，已包含 `image_tokens` 的图片上限，不能重复相加。无法满足预算时同样返回 422 `context_limit`。
+
+`POST /v2/lexicon/studio/receipt` 按 Rust 注入的 `actor_id` 和本次 `request_id` 查询工作台调用。请求不存在、其他管理员或其他用途统一返回 404 `receipt_not_found`。成功响应只含 `request_id`、`call_id`、`input_tokens`、`output_tokens`、`cache_hit_tokens`、`cache_miss_tokens` 和 `duration_ms`。仅使用该请求实际关联的账本记录。若服务曾在结算日志提交后、账本更新前中断，先校验该管理员、工作台请求和关联调用的用途，再仅为这一笔幂等补账并回读。缺失字段值为 `null`，账本中的 0 原样返回。耗时按账本记录取最近整数毫秒，首字延迟由客户端单独计量。该接口不补发模型请求，不回放内容。新接口须先升级 Agent，再升级 Rust 和后台，旧 Agent 未提供这两个路径。
+
 只有显式传入 `context_report=true` 时，成功启动的 NDJSON 流首行返回一次上下文估计，例如 `{"type":"context","input_tokens":943719,"sent_tokens":703805,"compressed":true}`。两个计数分别表示压缩前、实际送出的预计输入量。未压缩时两者相等。该选项不改变请求身份，重复请求仍只派发一次。旧客户端不传该字段，保留原有事件序列。
 
 `graded=true` 仅用于 `preview`。首次生成请求 JSON 对象，包含 `word`、`groups` 和待人工复核的字符串数组 `pending`。每个区间有唯一 `id`、英文词性全称 `pos`、中英文标题 `zh` 和 `en`、义项数组 `senses`，可选区间专属的 `pending`。每个义项有 `id`、`kind`（`core` 或 `derived`）、`zh`、`level`、`definitions` 和 `examples`。每区至少一个核心义。每义的 `definitions` 分别用 `A1`、`A2`、`B1`、`B2`、`C1` 和 `C2` 六个键为同一含义编写英文释义，禁用目标词及其屈折形式。每义至少一条例句，包含 `id`、指向所属义项 ID 的 `ref`、中文场景 `scene`、`level`、含目标词或词形的 `en` 和译文 `zh`。义项和例句的 `level` 分别从六档中估计教学难度。所有 ID 全文唯一。Agent 原样转发增量，后台拼接后解析、检查、统计并展示。传输成功不代表分级和语义已通过审核。

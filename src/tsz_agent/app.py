@@ -86,7 +86,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         except Exception as exc:
             response = await unexpected_response(request, exc)
         response.headers["x-request-id"] = request.state.request_id
-        if request.url.path.startswith("/v1/chatgpt"):
+        if request.url.path.startswith(("/v1/chatgpt", "/v2/lexicon/studio/")):
             response.headers["Cache-Control"] = "no-store"
         return response
 
