@@ -181,7 +181,7 @@ class RunResult(StrictModel):
 
 
 class ModelSelection(StrictModel):
-    source: Literal["direct", "opencode", "chatgpt"] = "direct"
+    source: Literal["direct", "chatgpt"] = "direct"
     provider_id: str = Field(
         default="deepseek", min_length=1, max_length=200, pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$"
     )

@@ -31,16 +31,20 @@
 
 ## 迁移与恢复
 
-- 发布前核对独立数据库名称和当前 Alembic revision。需要升级 schema 时，[发布脚本](publish.sh) 先停止 API 和 worker，再由一次性容器显式执行 Alembic 升级。新版 API 和 worker 启动后检查该版本要求的 revision，当前 head 为 `0012_example_review_v2`。[就绪检查](../src/tsz_agent/storage.py)
+- 发布前核对独立数据库名称和当前 Alembic revision。需要升级 schema 时，[发布脚本](publish.sh) 先停止 API 和 worker，再由一次性容器显式执行 Alembic 升级。新版 API 和 worker 启动后检查该版本要求的 revision，当前 head 为 `0013_model_sources`。[就绪检查](../src/tsz_agent/storage.py)
 - 同一宿主机同时只允许一个发布事务。部署前再次确认候选和 CI 版本，旧候选退出。
 - 验收要求受保护的 `/readyz` 返回 `ready`，API 和 worker 运行在同一候选镜像且没有发生重启。该门校验启动和数据库就绪，实际模型和 Rust 业务调用按改动范围另行验收。
 - 数据库 revision 未变化时，候选启动失败可恢复已识别的旧镜像。若升级失败或新 schema 下服务启动失败，保留结果供恢复，CD 不自动降级数据库。
 - 服务器的 .agent-cd/state 记录最后一次事务的提交、镜像、CI run/attempt、迁移前后版本和状态。accepted 表示验收通过。rolled_back 表示原镜像已恢复且本次发布失败。migration_failed、needs_recovery 和 stop_failed 需要先核对服务器状态。SSH 断开时按这份记录核实实际结果后再重跑。
 - 手工管理部署时，以事务记录和 docker compose ps 的实际镜像为准。CD 在命令中指定本次镜像，.env 中原有的镜像设置仍由维护者管理。
 
+升级 `0013_model_sources` 前先停止旧 API 和 worker，处理在途命题任务和探测。确认 API 与 worker 均能读取直连所需的 `DEEPSEEK_API_KEY`。如设置了旧免费档的 `TSZ_AGENT_ENTRY_ASSISTANT_MODEL`，启动前移除该配置。需要启用直连词条助手时，确认付费授权和配套版本后显式设为 `deepseek-flash`。其他值会触发配置校验失败。
+
+该迁移仅更新 `agent_model_setting`。退役来源的选择恢复为默认直连模型，包含退役来源的探测批次失效。既有直连与 ChatGPT 选择、已锁定任务和历史账本保留。先升级 Agent 再切换配套 Rust 与 Admin。核对模型目录及当前选择，后续保存选择前重新探测。手工降级到 `0012` 不恢复已清除的选择和探测，回退前确认旧版可接受当前选择，避免混用新旧进程。
+
 ### 手工回退前核对
 
-`0002` 调用账本、`0003` 缓存与耗时观测、`0004` 价格快照及金额、`0007` 助手账本、`0008_supervisor` 智能词库执行、`0012_example_review_v2` 例句复核证据各有数据保护，存在相应记录时会拒绝降级。保留业务回执、账本和历史结果。`0005` 和 `0006` 还会分别拦截仍在排队或运行的 OpenCode 任务与仍在运行的模型探测。候选表和词典资料的丢失范围见[候选迁移说明](../docs/features/lexicon-candidate-reuse/README.md#迁移与验证)。[迁移代码](../migrations/versions)
+`0002` 调用账本、`0003` 缓存与耗时观测、`0004` 价格快照及金额、`0007` 助手账本、`0008_supervisor` 智能词库执行、`0012_example_review_v2` 例句复核证据各有数据保护，存在相应记录时会拒绝降级。保留业务回执、账本和历史结果。`0005` 和 `0006` 还会分别拦截仍在排队或运行的旧网关任务与仍在运行的模型探测。候选表和词典资料的丢失范围见[候选迁移说明](../docs/features/lexicon-candidate-reuse/README.md#迁移与验证)。[迁移代码](../migrations/versions)
 
 手工回退 `0012` 前核对 Rust 的 `LEXICON_NEXT_ENTRY_ASSISTANT_ENABLED` 和 `LEXICON_NEXT_EXAMPLE_REVIEW_REQUIRED` 两个独立开关，关闭旧协议调用前先暂停受影响的发布写入，不能临时绕过已经启用的复核门禁。停止 Agent API、worker 和相关调用方，核对无在途写入及回退镜像对应的 Rust 版本。降级事务先取得排他锁，再检查已留存的复核证据、待结算直连生成记录及已保存的部分用量。若有相关记录，保留原 revision 和数据，不为回退清空。启动 `0011` 对应的旧镜像前移除 `TSZ_AGENT_ENTRY_ASSISTANT_MODEL=deepseek-flash`，或恢复目标旧版明确接受的原值；仅关闭 Supervisor 不能绕过旧版启动时的配置校验。回退后分别核对 API 与 worker 就绪，保持受影响入口关闭，直到配套版本就绪。正向发布也按先 Agent 后 Rust 执行上述过渡门禁，配套就绪并验收后再恢复受影响入口。
 

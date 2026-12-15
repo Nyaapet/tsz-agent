@@ -21,9 +21,7 @@ class Settings(BaseSettings):
     merriam_webster_api_key: SecretStr | None = None
     youdao_public_lookup_enabled: bool = False
     deepseek_model: Literal["deepseek-flash"] = "deepseek-flash"
-    entry_assistant_model: Literal["deepseek-flash", "deepseek-v4.1-flash-free"] | None = None
-    opencode_server_url: AnyHttpUrl | None = None
-    opencode_server_password: SecretStr | None = None
+    entry_assistant_model: Literal["deepseek-flash"] | None = None
     chatgpt_enabled: bool = True
     chatgpt_login_mode: Literal["local", "ssh"] = "local"
     chatgpt_auth_dir: Path = Field(

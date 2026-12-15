@@ -15,12 +15,6 @@ from tsz_agent.config import Settings
 from tsz_agent.models.budget import StoreBudget
 from tsz_agent.models.chatgpt import ChatGPTModel
 from tsz_agent.models.deepseek import DeepSeekModel, QuestionModel
-from tsz_agent.models.opencode import (
-    FLINT_JOB_TIMEOUT_SECONDS,
-    FLINT_MODEL,
-    FLINT_TASK_OUTPUT_TOKENS,
-    OpenCodeModel,
-)
 from tsz_agent.schemas import ModelSelection, Usage
 from tsz_agent.storage import Store
 
@@ -39,9 +33,10 @@ async def run_once(
     token = run.lease_token
     assert token is not None
     previous = Usage.model_validate(run.usage)
-    flint = previous.model == FLINT_MODEL
-    output_limit = FLINT_TASK_OUTPUT_TOKENS if flint else settings.output_token_limit
-    job_timeout = FLINT_JOB_TIMEOUT_SECONDS if flint else settings.job_timeout_seconds
+    # Never bill a different provider for an old task, including retries after a lost lease.
+    if previous.model != settings.deepseek_model and not previous.model.startswith("chatgpt/"):
+        await store.fail(run.id, token, "model_unsupported", False, settings.max_attempts)
+        return True
     model: QuestionModel | None = None
     lease_lost = False
 
@@ -54,7 +49,7 @@ async def run_once(
                 token,
                 previous,
                 settings.model_request_limit,
-                output_limit,
+                settings.output_token_limit,
             )
             if factory:
                 model = factory(previous)
@@ -63,17 +58,6 @@ async def run_once(
                 model = ChatGPTModel(
                     settings,
                     ModelSelection(source="chatgpt", provider_id=client_id, model_id=model_id),
-                    budget,
-                )
-            elif previous.model.startswith("opencode/"):
-                _, provider_id, model_id = previous.model.split("/", 2)
-                model = OpenCodeModel(
-                    settings,
-                    ModelSelection(
-                        source="opencode",
-                        provider_id=provider_id,
-                        model_id=model_id,
-                    ),
                     budget,
                 )
             else:
@@ -87,7 +71,7 @@ async def run_once(
     async def process() -> None:
         started_at = datetime.now(UTC)
         try:
-            async with asyncio.timeout(job_timeout):
+            async with asyncio.timeout(settings.job_timeout_seconds):
                 result = await execute(
                     run, store, tsz, get_model, save, request_limit=settings.model_request_limit
                 )
@@ -95,9 +79,6 @@ async def run_once(
         except TaskError as exc:
             if exc.code in {
                 "model_unavailable",
-                "opencode_unavailable",
-                "opencode_version_unsupported",
-                "opencode_budget_not_configured",
                 "model_output_invalid",
                 "model_response_empty",
                 "chatgpt_login_required",
@@ -142,19 +123,15 @@ async def run_once(
         renewal.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await renewal
-        if isinstance(model, (DeepSeekModel, OpenCodeModel, ChatGPTModel)):
+        if isinstance(model, (DeepSeekModel, ChatGPTModel)):
             await model.close()
     return True
 
 
 async def main() -> None:
     settings = Settings()
-    if (
-        settings.deepseek_api_key is None
-        and settings.opencode_server_url is None
-        and not settings.chatgpt_enabled
-    ):
-        raise SystemExit("DeepSeek, OpenCode or ChatGPT must be configured for the worker")
+    if not settings.deepseek_api_key and not settings.chatgpt_enabled:
+        raise SystemExit("DeepSeek or ChatGPT must be configured for the worker")
     store = Store(settings.database_url.get_secret_value())
     loop = asyncio.get_running_loop()
     task = asyncio.current_task()

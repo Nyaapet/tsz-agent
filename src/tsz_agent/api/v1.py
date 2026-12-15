@@ -161,23 +161,13 @@ def build_router(
     @router.put("/v1/model-selection")
     async def set_model_selection(body: ModelSelection) -> ModelSelection:
         from tsz_agent.clients.tsz import TaskError
-        from tsz_agent.models.opencode import OpenCodeModel
 
         try:
             context = await probes.require_available(body)
         except TaskError as exc:
             raise Problem(503 if exc.retryable else 422, exc.code) from exc
-        if body.source == "direct":
-            if (
-                settings.deepseek_api_key is None
-                or not settings.deepseek_api_key.get_secret_value()
-            ):
-                raise Problem(422, "model_not_configured")
-        elif body.source == "opencode":
-            try:
-                await OpenCodeModel.validate_selection(settings, body)
-            except TaskError as exc:
-                raise Problem(503 if exc.retryable else 422, exc.code) from exc
+        if body.source == "direct" and not settings.deepseek_api_key:
+            raise Problem(422, "model_not_configured")
         try:
             return await store.set_model_selection(body, probe_context=context)
         except TaskError as exc:

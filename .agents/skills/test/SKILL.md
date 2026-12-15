@@ -19,7 +19,7 @@ description: 设计和验证 tsz-agent 的 Python、存储、worker 与委托协
 先按 [dev-env](../dev-env/SKILL.md) 核实数据、进程与凭据来源。读取当前 `tests/conftest.py`：集成测试只接受 loopback 的 `tsz_agent_test`，使用 `TEST_DATABASE_URL`，缺少时会跳过。fixture 会 TRUNCATE Agent 测试表，运行前须确认该实例/库为本任务独占；名称符合不代表可清空共享实例。
 
 在已确认独占测试库中显式执行迁移，并分别设置测试实际读取的 `TEST_DATABASE_URL` 与迁移使用的 `TSZ_AGENT_DATABASE_URL`，不得连 Rust 业务库。API/worker 启动不自动迁移。
-离线测试保持 provider、外部 HTTP 与凭据目录隔离，不读取或改写用户现有登录态。OpenCode 等原生测试按对接文档的隔离要求执行，不把模拟供应商结果当成真实模型成功。
+离线测试保持 provider、外部 HTTP 与凭据目录隔离，不读取或改写用户现有登录态。DeepSeek 和 ChatGPT 使用隔离的模拟响应。分开报告模拟验证与真实模型结果。
 真实付费模型或套餐额度调用须在用户已授权的模型/任务范围内，明确预算与目标；普通测试请求不自动授权登录、探测所有模型或使用真实额度。
 
 ## 最终门与报告

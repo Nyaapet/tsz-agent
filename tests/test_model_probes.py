@@ -1,47 +1,41 @@
+import json
 from datetime import UTC, datetime
 from uuid import uuid4
 
 import httpx
 import pytest
+from pydantic import SecretStr
+from test_chatgpt_auth import save_account
 
 from tsz_agent.app import create_app
+from tsz_agent.chatgpt_auth import AuthStore
 from tsz_agent.clients.tsz import TaskError
 from tsz_agent.models import probes
-from tsz_agent.models.opencode import TOOL_PERMISSIONS, OpenCodeModel
 from tsz_agent.models.probes import ModelProbe, ProbeService
 from tsz_agent.schemas import CreateRun, ModelSelection
 from tsz_agent.storage import Store
 
 
 @pytest.mark.integration
-async def test_catalog_enabled_does_not_authorize_unprobed_model_selection(
-    store, settings, monkeypatch
-):
-    async def catalog_only(*args):
-        # OpenCode lists this model as enabled; no successful inference was observed.
-        return None
-
-    monkeypatch.setattr(OpenCodeModel, "validate_selection", catalog_only)
+async def test_catalog_enabled_does_not_authorize_unprobed_model_selection(store, settings):
+    settings = settings.model_copy(update={"deepseek_api_key": SecretStr("fixture-key")})
+    headers = {"Authorization": "Bearer " + settings.api_token.get_secret_value()}
     async with httpx.AsyncClient(
         transport=httpx.ASGITransport(create_app(settings, store)), base_url="http://agent.test"
     ) as client:
+        report = (await client.get("/v1/model-probes", headers=headers)).json()
+        assert len(report["models"]) == 1 and report["models"][0]["enabled"]
         response = await client.put(
-            "/v1/model-selection",
-            headers={"Authorization": "Bearer " + settings.api_token.get_secret_value()},
-            json={
-                "source": "opencode",
-                "provider_id": "opencode",
-                "model_id": "listed-but-unusable",
-            },
+            "/v1/model-selection", headers=headers, json=ModelSelection().model_dump()
         )
-    assert response.status_code == 422
+    assert response.status_code == 422 and response.json()["code"] == "model_not_verified"
     run = await store.create(CreateRun(external_request_id=uuid4()), uuid4())
     assert run.usage.model == "deepseek-flash"
 
 
 def model(number=1):
     return ModelProbe(
-        source="opencode",
+        source="chatgpt",
         provider_id="test-provider",
         model_id=f"model-{number}",
         name=f"Model {number}",
@@ -61,65 +55,29 @@ def model(number=1):
 async def test_probe_observes_inference_and_never_stores_raw_output(
     settings, monkeypatch, failure, expected
 ):
+    settings = settings.model_copy(update={"deepseek_api_key": SecretStr("fixture-key")})
     calls = []
 
-    async def respond(request):
-        import json
-
-        body = json.loads(request.content) if request.content else None
-        calls.append((request.method, request.url.path, body))
-        if request.url.path == "/api/info":
-            return httpx.Response(200, json={"version": "2.1.4"})
-        if request.url.path == "/api/plugin":
-            return httpx.Response(
-                200,
-                json={
-                    "data": [{"id": "tsz.agent.session-budget-v2", "state": {"status": "active"}}]
-                },
-            )
-        if request.method == "DELETE":
-            return httpx.Response(204)
-        if request.url.path == "/api/session":
-            return httpx.Response(200, json={"data": {"id": "ses_probe", **body}})
-        assert request.url.path == "/api/session/ses_probe/generate"
+    async def respond(_, request):
+        calls.append((request.method, str(request.url)))
+        assert request.headers["authorization"] == "Bearer fixture-key"
+        body = json.loads(request.content)
+        assert body["model"] == "deepseek-flash"
+        assert body["max_tokens"] == 16 and body["thinking"] == {"type": "disabled"}
         if failure == "timeout":
             raise httpx.ReadTimeout("must-not-log raw provider error")
         if failure == 503:
-            return httpx.Response(
-                503, json={"message": "must-not-log API key or provider exception"}
-            )
-        return httpx.Response(200, json={"data": {"text": "" if failure == "empty" else "OK"}})
+            return httpx.Response(503, json={"message": "must-not-log raw provider error"})
+        content = "" if failure == "empty" else "must-not-log raw provider response"
+        return httpx.Response(200, json={"choices": [{"message": {"content": content}}]})
 
-    monkeypatch.setattr(
-        probes,
-        "client",
-        lambda _: httpx.AsyncClient(
-            base_url="http://opencode.test", transport=httpx.MockTransport(respond)
-        ),
-    )
-    result = await probes.probe_one(settings, model())
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    models, _ = await probes.catalog(settings)
+    result = await probes.probe_one(settings, models[0])
     assert result.status == ("available" if expected is None else "unavailable")
     assert result.error == expected and result.cost is None
     assert result.duration_ms >= 0 and result.checked_at is not None
-    assert calls == [
-        ("GET", "/api/info", None),
-        ("GET", "/api/plugin", None),
-        (
-            "POST",
-            "/api/session",
-            {
-                "title": "TSZ generation",
-                "agent": "build",
-                "model": {"providerID": "test-provider", "id": "model-1", "variant": "default"},
-                "permissions": TOOL_PERMISSIONS,
-                "metadata": {
-                    "tszAgent": {"protocol": probes.SESSION_PROTOCOL, "maxOutputTokens": 256}
-                },
-            },
-        ),
-        ("POST", "/api/session/ses_probe/generate", {"prompt": probes.PROMPT}),
-        ("DELETE", "/api/session/ses_probe", None),
-    ]
+    assert calls == [("POST", "https://api.deepseek.com/chat/completions")]
     assert "must-not-log" not in result.model_dump_json()
 
 
@@ -169,7 +127,7 @@ async def test_duplicate_batch_is_one_dispatch_and_results_survive_restart(
         service = ProbeService(settings, fresh)
         result = await service.report()
         assert result.state == "completed" and all(m.status == "available" for m in result.models)
-        choice = ModelSelection(source="opencode", provider_id="test-provider", model_id="model-1")
+        choice = ModelSelection(source="chatgpt", provider_id="test-provider", model_id="model-1")
         assert await service.require_available(choice) == "credentials-v1"
         await fresh.set_model_selection(choice, probe_context="credentials-v1")
         context[0] = "credentials-v2"
@@ -228,7 +186,7 @@ async def test_saving_rechecks_proof_and_late_runtime_failure_cannot_revoke_new_
     service = ProbeService(settings, store)
     await service.start()
     await asyncio.gather(*service.tasks)
-    choice = ModelSelection(source="opencode", provider_id="test-provider", model_id="model-1")
+    choice = ModelSelection(source="chatgpt", provider_id="test-provider", model_id="model-1")
     await store.invalidate_probe(choice.usage_model(), before, None)
     assert await service.require_available(choice) == "context"
     await store.invalidate_probe(choice.usage_model(), datetime.now(UTC), None)
@@ -282,42 +240,17 @@ async def test_probe_api_is_authenticated_async_and_hides_private_context(
             await client.put(
                 "/v1/model-selection",
                 headers=headers,
-                json={"source": "opencode", "provider_id": "test-provider", "model_id": "model-1"},
+                json={"source": "chatgpt", "provider_id": "test-provider", "model_id": "model-1"},
             )
         ).status_code == 422
 
 
-async def test_active_connection_order_changes_context_without_storing_credential_details(
-    settings, monkeypatch
-):
-    from pydantic import AnyHttpUrl, SecretStr
-
-    settings = settings.model_copy(
-        update={
-            "opencode_server_url": AnyHttpUrl("http://127.0.0.1:4096"),
-            "opencode_server_password": SecretStr("test-opencode-" + "x" * 32),
-        }
-    )
-    connections = [{"type": "credential", "id": "first"}, {"type": "credential", "id": "second"}]
-
-    async def native(http, method, path):
-        if path == "/api/model":
-            return [
-                {
-                    "providerID": "test-provider",
-                    "id": "model-1",
-                    "name": "Test",
-                    "enabled": True,
-                    "capabilities": {"output": ["text"]},
-                }
-            ]
-        return [{"id": "test-provider", "connections": list(connections)}]
-
-    monkeypatch.setattr(probes, "request", native)
-    models, first = await probes.catalog(settings)
-    connections.reverse()
-    _, second = await probes.catalog(settings)
-    assert first != second
+async def test_deepseek_key_change_invalidates_context_without_exposing_credentials(settings):
+    first = settings.model_copy(update={"deepseek_api_key": SecretStr("credential-one")})
+    second = settings.model_copy(update={"deepseek_api_key": SecretStr("credential-two")})
+    models, first_context = await probes.catalog(first)
+    _, second_context = await probes.catalog(second)
+    assert first_context != second_context
     assert all("credential" not in m.model_dump_json() for m in models)
 
 
@@ -371,7 +304,7 @@ async def test_runtime_failure_uses_actual_dispatch_time_after_probe(store, sett
 
     monkeypatch.setattr(probes, "catalog", catalog)
     monkeypatch.setattr(probes, "probe_one", check)
-    choice = ModelSelection(source="opencode", provider_id="test-provider", model_id="model-1")
+    choice = ModelSelection(source="chatgpt", provider_id="test-provider", model_id="model-1")
     await store.set_model_selection(choice)
     run = await store.create(CreateRun(external_request_id=uuid4()), uuid4())
     await store.set_model_selection(ModelSelection())
@@ -465,7 +398,7 @@ async def test_old_lease_failure_does_not_use_new_lease_dispatch_time(store, set
 
     monkeypatch.setattr(probes, "catalog", catalog)
     monkeypatch.setattr(probes, "probe_one", check)
-    choice = ModelSelection(source="opencode", provider_id="test-provider", model_id="model-1")
+    choice = ModelSelection(source="chatgpt", provider_id="test-provider", model_id="model-1")
     await store.set_model_selection(choice)
     run = await store.create(CreateRun(external_request_id=uuid4()), uuid4())
     old = await store.claim(60, 3)
@@ -487,29 +420,13 @@ async def test_old_lease_failure_does_not_use_new_lease_dispatch_time(store, set
 
 
 async def test_model_catalog_order_does_not_invalidate_probe_context(settings, monkeypatch):
-    from pydantic import AnyHttpUrl, SecretStr
+    await save_account(AuthStore(settings.chatgpt_auth_dir))
+    definitions = [{"model_id": str(i), "name": str(i)} for i in range(2)]
 
-    settings = settings.model_copy(
-        update={
-            "opencode_server_url": AnyHttpUrl("http://127.0.0.1:4096"),
-            "opencode_server_password": SecretStr("test-opencode-" + "x" * 32),
-        }
-    )
-    definitions = [
-        {
-            "providerID": "test",
-            "id": str(i),
-            "name": str(i),
-            "enabled": True,
-            "capabilities": {"output": ["text"]},
-        }
-        for i in range(2)
-    ]
+    async def catalog(*_):
+        return list(definitions)
 
-    async def native(http, method, path):
-        return list(definitions) if path == "/api/model" else []
-
-    monkeypatch.setattr(probes, "request", native)
+    monkeypatch.setattr(probes.chatgpt, "catalog", catalog)
     first_models, first = await probes.catalog(settings)
     definitions.reverse()
     second_models, second = await probes.catalog(settings)

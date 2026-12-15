@@ -274,7 +274,7 @@ class Store:
             # Readiness requires the schema, not only a live database socket.
             await session.execute(select(Run).limit(1))
             revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-            if revision != "0012_example_review_v2":
+            if revision != "0013_model_sources":
                 raise RuntimeError("unsupported_database_revision")
             await session.execute(text("SELECT 1 FROM agent_supervisor_runs LIMIT 1"))
             await session.execute(text("SELECT 1 FROM agent_lexicon_candidates LIMIT 1"))
