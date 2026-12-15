@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal, Self
 from uuid import UUID
 
 from pydantic import Field, StringConstraints, model_validator
+from sqlalchemy.exc import SQLAlchemyError
 
 from tsz_agent.clients.tsz import TaskError
 from tsz_agent.config import Settings
@@ -165,6 +166,11 @@ class CandidateAssistant[Question: CandidateQuestion, Result]:
                     raw, receipt = await calls(settings, instruction, context)
                 result = self.validate_reply(raw, body, sources)
                 step.state = "completed"
+        except SQLAlchemyError:
+            if not receipt:
+                raise
+            # A failed retry check or reservation must not discard earlier usage.
+            step.state, step.error = "failed", "database_unavailable"
         except Conflict:
             # Settle the previous response even if the candidate disappeared before retry.
             step.state, step.error = "failed", "candidate_stale"

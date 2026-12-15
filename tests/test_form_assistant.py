@@ -8,12 +8,13 @@ import pytest
 from candidate_chat import chat_client
 from pydantic import SecretStr
 from sqlalchemy import select
+from sqlalchemy.exc import TimeoutError as DatabaseTimeout
 from test_supervisor import new_run, request
 
 from tsz_agent.app import create_app
 from tsz_agent.clients.tsz import TaskError
 from tsz_agent.storage import ModelCall
-from tsz_agent.supervisor import form_assistant, gateway, workflow
+from tsz_agent.supervisor import candidates, form_assistant, gateway, runtime, workflow
 from tsz_agent.supervisor.lexicon import Input, Material
 from tsz_agent.supervisor.runtime import SupervisorRun
 
@@ -346,6 +347,29 @@ async def test_invalid_json_retries_within_one_question_and_settles_each_attempt
     assert {str(b.id) for b in bills} == set(run.receipts["_direct_call_ids"])
     assert all((b.input_tokens, b.output_tokens) == (15, 8) for b in bills)
     assert "private broken output" not in str((run.receipts, run.view))
+
+
+@pytest.mark.parametrize("module, name", [(candidates, "current"), (runtime, "reserve_paid_call")])
+async def test_database_failure_before_retry_settles_known_usage(
+    chat, store, monkeypatch, module, name
+):
+    client, body, _, calls, provider = chat
+    provider.replies = [("{", "stop")]
+    original = getattr(module, name)
+
+    async def fail_once_after_response(*args, **kwargs):
+        if calls:
+            monkeypatch.setattr(module, name, original)
+            raise DatabaseTimeout()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(module, name, fail_once_after_response)
+    for _ in range(2):
+        response = await client.post(PATH, json=body)
+        assert response.status_code == 503 and response.json()["code"] == "database_unavailable"
+    async with store.sessions() as db:
+        bill = (await db.scalars(select(ModelCall))).one()
+    assert len(calls) == 1 and (bill.input_tokens, bill.output_tokens) == (15, 8)
 
 
 async def test_invalid_json_then_unknown_execution_is_not_retried(chat, store):
