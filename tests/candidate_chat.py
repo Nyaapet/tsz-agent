@@ -18,15 +18,17 @@ async def chat_client(store, settings, monkeypatch, payload, proposal):
         if event := getattr(provider, "block", None):
             event[0].set()
             await event[1].wait()
-        if not proposal:
+        if replies := getattr(provider, "replies", None):
+            content, finish = replies.pop(0)
+        elif proposal:
+            content, finish = json.dumps(proposal), "stop"
+        else:
             return httpx.Response(502)
         return httpx.Response(
             200,
             json={
                 "model": "deepseek-flash",
-                "choices": [
-                    {"finish_reason": "stop", "message": {"content": json.dumps(proposal)}}
-                ],
+                "choices": [{"finish_reason": finish, "message": {"content": content}}],
                 "usage": {"prompt_tokens": 15, "completion_tokens": 8},
             },
         )

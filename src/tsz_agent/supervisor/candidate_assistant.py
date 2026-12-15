@@ -1,4 +1,4 @@
-"""Shared candidate provenance, single-dispatch billing and short-lived answer replay."""
+"""Shared candidate provenance, per-dispatch billing and short-lived answer replay."""
 
 import asyncio
 from collections.abc import Callable
@@ -63,6 +63,7 @@ class CandidateAssistant[Question: CandidateQuestion, Result]:
     instruction: str
     target_context: Callable[[Question, lexicon.Proposals], dict[str, Any]]
     validate_reply: Callable[[object, Question, list[lexicon.Material]], Result]
+    json_retries: int = 0
     replies: dict[str, Result] = field(default_factory=dict, init=False)
 
     async def _context_for(
@@ -144,8 +145,29 @@ class CandidateAssistant[Question: CandidateQuestion, Result]:
         try:
             async with timeout:
                 raw, receipt = await calls(settings, self.instruction, context)
+                # Only a completed, unparseable reply warrants another paid call.
+                # Keep the same claim and deadline, and never echo malformed output.
+                for _ in range(self.json_retries):
+                    if (
+                        receipt.get("failure_code") != "model_json_invalid"
+                        or not receipt.get("completion_observed")
+                        or calls.interrupted is not None
+                        or timeout.expired()
+                    ):
+                        break
+                    if disconnected():
+                        raise TaskError("entry_assistant_request_abandoned", retryable=False)
+                    await self._context_for(store, settings, body)
+                    instruction = self.instruction + (
+                        "\n上次回复的 JSON 格式不合法。请重新作答，只输出一个符合上述结构的 JSON 对象。"
+                        "正确转义字符串内的双引号、反斜杠和换行，不要使用代码围栏。"
+                    )
+                    raw, receipt = await calls(settings, instruction, context)
                 result = self.validate_reply(raw, body, sources)
                 step.state = "completed"
+        except Conflict:
+            # Settle the previous response even if the candidate disappeared before retry.
+            step.state, step.error = "failed", "candidate_stale"
         except ValueError:
             step.state, step.error = "failed", "invalid_output"
         except TaskError as exc:
@@ -167,6 +189,8 @@ class CandidateAssistant[Question: CandidateQuestion, Result]:
         if calls.interrupted is not None:
             raise calls.interrupted
         final = runtime.Execution[str].model_validate(finished).steps[0]
+        if final.error == "candidate_stale":
+            raise Conflict(final.error)
         if final.state != "completed" or result is None:
             raise TaskError(final.error or "result_unknown", retryable=True)
         # A refresh by another editor can replace the shared candidate during inference.
