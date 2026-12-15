@@ -124,7 +124,10 @@ def candidate_context(
                 "limit": dialect.limit,
             }
         )
-    if mode == "shared":
+    if scope.studio_instructions is not None:
+        # Always bind private results to the panel, including clients without sharing headers.
+        versions["studio_snapshot"] = scope.snapshot_id
+    elif mode == "shared":
         # The browser binds this digest to the ordered node IDs and panel scope.
         versions["shared_snapshot"] = scope.snapshot_id
     if material_snapshot is not None:
@@ -141,6 +144,12 @@ def candidate_context(
         }
     )
     return (scope.actor_id, scope.entry_id, section, fingerprint), versions
+
+
+def share_across_editors(mode: CandidateMode, body: Input) -> bool:
+    # The ordinary shared header also accompanies private studio requests. Keep the
+    # editor in the primary key for every lookup, including legacy evidence and fallback.
+    return mode == "shared" and body.scope.studio_instructions is None
 
 
 async def read(
@@ -182,7 +191,11 @@ async def legacy_candidate(
     db: AsyncSession, settings: Settings, body: Input, *, mode: CandidateMode
 ) -> LexiconCandidate | None:
     context = candidate_context(settings, body, mode=mode)
-    return await read(db, context[0], body, shared=mode == "shared") if context else None
+    return (
+        await read(db, context[0], body, shared=share_across_editors(mode, body))
+        if context
+        else None
+    )
 
 
 async def current(
@@ -191,7 +204,7 @@ async def current(
     legacy_context = candidate_context(settings, body, mode=mode)
     if legacy_context is None:
         return None
-    shared = mode == "shared"
+    shared = share_across_editors(mode, body)
     legacy = await read(db, legacy_context[0], body, shared=shared)
     previous = dictionary_materials.reusable(legacy.result.sources) if legacy else {}
     persisted = await dictionary_materials.read(

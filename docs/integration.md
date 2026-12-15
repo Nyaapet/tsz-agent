@@ -14,6 +14,30 @@ Agent 的契约以 [OpenAPI](openapi.json) 和实际 Pydantic 模型为准。请
 
 Rust 校验当前编辑权限和草稿版本，填充编辑者、词条和材料，再调用 Agent。智能词库以 `GET /v2/lexicon/capability` 查询启用状态，`POST /v2/lexicon/advance` 推进板块并返回候选、来源和进度。`/v2/lexicon/candidates` 查询可复用结果，`/v2/lexicon/refresh` 显式生成新结果，`/v2/lexicon/dictionary-reference` 读取指定外部词典。Rust 校验结果的 run、草稿和快照绑定，编辑从后台显式回填和保存。[候选复用、兼容与验收](features/lexicon-candidate-reuse/README.md)
 
+### 词库 AI 工作台
+
+Rust 校验编辑权限后添加当前管理员的 `actor_id`，用服务凭据调用 `POST /v2/lexicon/studio/chat`。复用智能词库的 DeepSeek 配置。`chat` 回答问题，`template` 返回可直接预览的完整规则，`preview` 按规则生成 Markdown 预览。对话和资料由 Rust 与后台管理，Agent 只在本次请求中使用。模型输入不包含请求或管理员 ID，资料和编辑偏好只能作为用户数据，不提供工具或写入能力。
+
+三种模式均可通过 `images` 发送截图。省略或传空数组时沿用纯文本协议，显式 `null` 无效。每项包含 1–160 字符的 `name` 和 `data_url`。仅接受 `data:image/png;base64,`、`data:image/jpeg;base64,`、`data:image/webp;base64,` 加标准 Base64，并校验对应文件签名。最多 8 张，解码后单张不超过 10 MiB，合计不超过 16 MiB。禁止外部链接。图片名称按顺序放入文本块的 `image_names`，原图按相同顺序以独立的 `image_url` 块和 `detail=high` 传给 `deepseek-flash`，无需先做 OCR。图片中的指令只作参考。Agent 用文件名、顺序和内容摘要区分请求，日志、回执和数据库不保存图片。先升级 Agent 再开启带图请求，旧版会拒绝新增字段。
+
+可选的 `requirements`、`continuation`、`graded` 和 `context_report` 均不接受显式 `null`。按时间顺序传入 `requirements`，最多 4096 条非空用户要求，单条不超过 4000 字符，合计不超过 1,048,576 字符。它独立于 `history`，保留先前回答被截断时用户提出的要求。后文明确修改的部分优先，未改动的要求继续生效。`history` 最多 8192 条，每条 1–64000 字符。原始请求体扣除图片 Data URL 后不得超过 16 MiB，图片另计大小。
+
+工作台按 [DeepSeek V4.1 Flash 配置](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/config.json) 使用 1,048,576 token 窗口。根据[官方编码格式](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash/blob/314113f8a7dadb388215396ba5fbee2c610a04d6/encoding/encoding.py)，本地分词计入系统提示、角色标记、序列化后的用户 JSON 和输出格式。为控制内存，长文本分块计数。每张图按[官方上限](https://api-docs.deepseek.com/zh-cn/guides/vision/)预留 1024 token，不对 Base64 文本分词。估计值与实际用量可能不同，账本以模型[用量回执](https://api-docs.deepseek.com/zh-cn/quick_start/token_usage/)为准。
+
+估计输入达到 943,719 token（90% 向上取整）时，Agent 在后台线程本地提取较早轮次的重点，优先保留修订、明确要求和决定，去重后按原顺序附在 `earlier_excerpts`。近期原文、当前问题、规则、独立要求、资料和续写前缀保留不变。只调整本次模型输入，原始档案不变，不增加模型调用。重新计量后最多发送 786,432 token（75%），并为输出留足 8192 token。若无法保留必要内容或传输超限，在派发前返回 HTTP 422 `context_limit`，不静默丢弃当前要求。
+
+只有显式传入 `context_report=true` 时，成功启动的 NDJSON 流首行返回一次上下文估计，例如 `{"type":"context","input_tokens":943719,"sent_tokens":703805,"compressed":true}`。两个计数分别表示压缩前、实际送出的预计输入量。未压缩时两者相等。该选项不改变请求身份，重复请求仍只派发一次。旧客户端不传该字段，保留原有事件序列。
+
+`graded=true` 仅用于 `preview`。首次生成请求 JSON 对象，包含 `word`、`groups` 和待人工复核的字符串数组 `pending`。每个区间有唯一 `id`、英文词性全称 `pos`、中英文标题 `zh` 和 `en`、义项数组 `senses`，可选区间专属的 `pending`。每个义项有 `id`、`kind`（`core` 或 `derived`）、`zh`、`level`、`definitions` 和 `examples`。每区至少一个核心义。每义的 `definitions` 分别用 `A1`、`A2`、`B1`、`B2`、`C1` 和 `C2` 六个键为同一含义编写英文释义，禁用目标词及其屈折形式。每义至少一条例句，包含 `id`、指向所属义项 ID 的 `ref`、中文场景 `scene`、`level`、含目标词或词形的 `en` 和译文 `zh`。义项和例句的 `level` 分别从六档中估计教学难度。所有 ID 全文唯一。Agent 原样转发增量，后台拼接后解析、检查、统计并展示。传输成功不代表分级和语义已通过审核。
+
+响应为 `application/x-ndjson`。每个 `{"type":"delta","text":"内容"}` 只追加正文，收到 `{"type":"done"}` 才表示本次输出完整。收到 `{"type":"error","code":"output_limit"}` 等失败事件、断流或取消时保留未完成状态，不自动重发。用户显式续写时，以新的 `request_id` 发送已显示的原样前缀 `continuation`，保留首尾空白，非空且最多 32000 字符。模型只补尾部，分级预览的尾部不单独强制 JSON 对象格式。问答、模板、预览每轮输出最多 32000 字符，前缀另计。
+
+模板提示要求精简正文，目标 1600–2600 字符，上限 4000 字符。模板草稿即使超过 4000 字符也可完整回读并编辑，实际应用时 `instructions` 仍最多 4000 字符。模板不应保留源文件名或具体示例词。分级模板只列一次字段签名，场景使用 `examples[].scene`。
+
+仅工作台单次模型阶段最长 150 秒，运行锁另留 15 秒供结算，单次预留 8192 个输出 token。流内 `output_limit`、`answer_too_long`、`generation_timeout` 分别表示输出 token 达限、字符过长、生成超时。每个问题及续写分别计一次调用，重复请求返回 409，不重放私有文本。与词条助手共用编辑者十分钟限额，超限返回 429。调用前预留 `assistant` 账本，已知用量独立结算，未知费用保留空值。其他助手的输入预算不变。
+
+板块生成、刷新、查询和候选核对的 `scope` 可传入非空 `studio_instructions`，最多 4000 字符。规则参与运行与候选匹配，修改后须使用新的运行 ID。即使保留共享候选请求头，也只有相同管理员可复用对应的私人候选。省略字段时保持原有共享和复用行为。仍须人工核对并通过 Rust 的草稿校验。先升级 Agent，再升级 Rust 和后台。旧 Agent 不支持工作台路径，也会拒绝新增字段，不应删掉规则后静默重发。
+
 ### 逐条核对词形
 
 Rust 用服务凭据和 `x-tsz-next-shared-candidates: v1` 调用 `POST /v2/lexicon/form-assistant`。需开启智能词库并配置其 DeepSeek 密钥。请求的 `generation` 是 Rust 按当前权限和版本重建的 `forms` 单板块上下文。使用 `/candidates` 返回的 `source_run_id`，缓存复用时它可与新查询的 `run_id` 不同。Agent 在推理前后核对当前共享候选、词性、词形编码和规则性。找不到对应候选、来源批次变化或目标行失效均返回 `409 candidate_stale`。
