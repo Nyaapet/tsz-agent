@@ -26,6 +26,8 @@ API 和 worker 的启动与迁移独立执行。`GET /healthz` 检查进程。`G
 
 ## 智能词库 Super-Agent
 
+词库工作台使用随包附带的 [DeepSeek V4.1 Flash 分词器](src/tsz_agent/supervisor/deepseek_flash/README.md)，在本地估计模型输入用量并提取过长历史的重点，无需联网下载词表或配置 Hugging Face 账号。先用 `uv sync --locked` 安装依赖，依赖就绪后可用 `uv run --offline --locked --env-file .env uvicorn tsz_agent.app:create_app --factory --host 127.0.0.1 --port 8390` 启动。模型生成仍需配置供应商服务。[上下文压缩和统计事件](docs/integration.md#词库-ai-工作台)
+
 `supervisor/runtime.py` 持久化版本化计划、板块状态和供应商回执。`workflow.py` 管理板块顺序，`lexicon.py` 定义提示词、输出结构和校验，`tools.py` 负责受限词典检索，`gateway.py` 负责有界模型请求。词形和语法、释义、常见译词、关系、例句与译文等板块均由此 API 执行。
 
 运行上节的显式迁移后启动 API。设置 `TSZ_AGENT_SUPERVISOR_ENABLED=true` 并提供 `DEEPSEEK_API_KEY`，Rust 通过服务凭据查询 `GET /v2/lexicon/capability`。有道、牛津、韦氏和剑桥各有独立的实时查询与正文解析代码。网页查询未取得资料时，可设置 `TSZ_AGENT_DICTIONARY_SEARCH_KEY` 从 Brave Search 获取摘要。模型地址默认 DeepSeek，隔离验收可将 `TSZ_AGENT_SUPERVISOR_MODEL_URL` 指向本机兼容服务并使用专属模拟凭据。运行数据归 Agent 独立数据库。
@@ -112,6 +114,7 @@ Rust 使用 `Authorization: Bearer <TSZ_AGENT_API_TOKEN>` 访问 Agent，`/healt
 | --- | --- |
 | `/v2/lexicon/{capability,advance,candidates,refresh,dictionary-reference}` | 智能词库能力、生成进度、候选复用与词典参考 |
 | `/v2/lexicon/{form-assistant,example-assistant}` | 核对单条词形或例句候选并建议修改 |
+| `/v2/lexicon/studio/chat` | 工作台流式问答、整理编辑规则和试生成预览，支持直接传入截图 |
 | `/v1/lexicon-assistant/*` | 旧版词库助手的能力、问答和词形建议 |
 | `/v1/chatgpt/*`、`/v1/model-probes`、`/v1/model-selection` | 账号管理、显式模型探测与模型选择 |
 | `/v1/model-calls`、`/v1/model-costs`、`/v1/model-costs/overview` | 调用、用量、缓存和费用预估 |

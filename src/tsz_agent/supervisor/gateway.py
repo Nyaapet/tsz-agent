@@ -6,7 +6,7 @@ import logging
 import os
 import re
 import ssl
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from dataclasses import dataclass
 from functools import lru_cache
 from typing import Any, Protocol
@@ -21,6 +21,8 @@ from tsz_agent.config import Settings
 from tsz_agent.schemas import ModelSelection
 
 OUTPUT_LIMIT = 2400
+STUDIO_OUTPUT_LIMIT = 8192
+STUDIO_TIMEOUT = 150
 logger = logging.getLogger(__name__)
 _closing: set[asyncio.Task[None]] = set()
 
@@ -280,17 +282,7 @@ def _direct_result(data: bytearray, selected_model: str) -> tuple[object, dict[s
         raise DirectProviderError("entry_assistant_invalid_response") from exc
     if not isinstance(reply, dict):
         raise DirectProviderError("entry_assistant_invalid_response")
-    usage = reply.get("usage")
-    usage = usage if isinstance(usage, dict) else {}
-    prompt, output = (
-        _token_count(usage.get("prompt_tokens")),
-        _token_count(usage.get("completion_tokens")),
-    )
-    hit, miss = (
-        _token_count(usage.get("prompt_cache_hit_tokens")),
-        _token_count(usage.get("prompt_cache_miss_tokens")),
-    )
-    known = hit is not None and miss is not None and prompt == hit + miss
+    usage = _usage(reply.get("usage"))
     model = reply.get("model")
     if not isinstance(model, str) or not re.fullmatch(r"[A-Za-z0-9._:/-]{1,100}", model):
         model = None
@@ -306,17 +298,14 @@ def _direct_result(data: bytearray, selected_model: str) -> tuple[object, dict[s
         and isinstance(content, str)
         and bool(content.strip())
     )
-    if prompt is None and output is None and not completed:
+    if usage["input_tokens"] is None and usage["output_tokens"] is None and not completed:
         # An HTTP 200 or an empty usage/choices field cannot prove execution finished.
         raise DirectProviderError("entry_assistant_invalid_response")
     receipt = {
         "model": model,
         "model_identity_basis": "provider_response",
         "completion_observed": completed,
-        "input_tokens": prompt,
-        "output_tokens": output,
-        "cache_hit_tokens": hit if known else None,
-        "cache_miss_tokens": miss if known else None,
+        **usage,
     }
     if model != selected_model:
         return None, {**receipt, "failure_code": "entry_assistant_model_mismatch"}
@@ -332,6 +321,21 @@ def _direct_result(data: bytearray, selected_model: str) -> tuple[object, dict[s
         return value, receipt
     except (ValueError, RecursionError):
         return None, {**receipt, "failure_code": "model_json_invalid"}
+
+
+def _usage(data: object) -> dict[str, int | None]:
+    usage = data if isinstance(data, dict) else {}
+    prompt = _token_count(usage.get("prompt_tokens"))
+    output = _token_count(usage.get("completion_tokens"))
+    hit = _token_count(usage.get("prompt_cache_hit_tokens"))
+    miss = _token_count(usage.get("prompt_cache_miss_tokens"))
+    known = hit is not None and miss is not None and prompt == hit + miss
+    return {
+        "input_tokens": prompt,
+        "output_tokens": output,
+        "cache_hit_tokens": hit if known else None,
+        "cache_miss_tokens": miss if known else None,
+    }
 
 
 def _token_count(value: Any) -> int | None:
@@ -394,3 +398,141 @@ async def complete(
         if classify_failure:
             receipt["failure_code"] = "model_json_invalid"
         return None, receipt
+
+
+async def _stream_events(response: httpx.Response) -> AsyncGenerator[dict[str, Any]]:
+    """The direct chat endpoint sends one JSON data line per SSE event."""
+    pending = b""
+    size = 0
+    async for chunk in response.aiter_bytes():
+        size += len(chunk)
+        if size > 4 * 1024 * 1024:
+            raise ValueError("stream_limit")
+        lines = (pending + chunk).split(b"\n")
+        pending = lines.pop()
+        if len(pending) > 512 * 1024:
+            raise ValueError("stream_line_limit")
+        for line in lines:
+            line = line.strip()
+            if not line or line.startswith(b":"):
+                continue
+            if not line.startswith(b"data:"):
+                raise ValueError("invalid_event")
+            data = line[5:].strip()
+            if data == b"[DONE]":
+                return
+            event = json.loads(
+                data.decode(),
+                object_pairs_hook=_unique_json_object,
+                parse_constant=_invalid_constant,
+            )
+            if not isinstance(event, dict) or "error" in event:
+                raise ValueError("invalid_event")
+            yield event
+    # A clean HTTP EOF is not evidence that the model completed its answer.
+    raise ValueError("missing_terminator")
+
+
+async def stream_text(
+    settings: Settings,
+    selection: ModelSelection,
+    instruction: str,
+    text: str,
+    char_limit: int,
+    receipt: dict[str, Any],
+    image_urls: list[str],
+    *,
+    json_mode: bool,
+) -> AsyncGenerator[str]:
+    """Forward only answer text. Keep known usage even if the answer cannot be accepted."""
+    url, key = _direct_url(settings), settings.deepseek_api_key
+    if url is None or key is None or selection != supervisor_selection(settings):
+        raise DirectProviderError("provider_error", not_sent=True)
+    user_content: str | list[dict[str, Any]] = text
+    if image_urls:
+        user_content = [{"type": "text", "text": text}]
+        user_content.extend(
+            {"type": "image_url", "image_url": {"url": data_url, "detail": "high"}}
+            for data_url in image_urls
+        )
+    payload = {
+        "model": selection.model_id,
+        "messages": [
+            {"role": "system", "content": instruction},
+            {"role": "user", "content": user_content},
+        ],
+        "max_tokens": STUDIO_OUTPUT_LIMIT,
+        "thinking": {"type": "disabled"},
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
+    if json_mode:
+        payload["response_format"] = {"type": "json_object"}
+    headers = {
+        "Authorization": f"Bearer {key.get_secret_value()}",
+        "Content-Type": "application/json",
+        "Accept": "text/event-stream",
+        "Accept-Encoding": "identity",
+    }
+    finish = None
+    count = 0
+    nonblank = False
+    invalid = False
+    over_budget = False
+    request_body = await asyncio.to_thread(lambda: encode_context(payload).encode())
+    async with (
+        _direct_http() as client,
+        client.stream(
+            "POST", url, content=request_body, headers=headers, timeout=STUDIO_TIMEOUT
+        ) as response,
+    ):
+        response.raise_for_status()
+        if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+            raise ValueError("stream_encoding")
+        async for event in _stream_events(response):
+            if event.get("model") != selection.model_id:
+                invalid = True
+                receipt["model"] = None
+            else:
+                receipt.setdefault("model", selection.model_id)
+            if event.get("usage") is not None:
+                usage = _usage(event["usage"])
+                if (usage["output_tokens"] or 0) > STUDIO_OUTPUT_LIMIT:
+                    over_budget = True
+                # A conflicting second receipt must never replace the first observation.
+                if any(key in receipt and receipt[key] != value for key, value in usage.items()):
+                    invalid = True
+                else:
+                    receipt.update(usage)
+            choices = event.get("choices")
+            if choices == [] and event.get("usage") is not None:
+                continue
+            if not isinstance(choices, list) or len(choices) != 1 or finish is not None:
+                raise ValueError("invalid_choices")
+            choice = choices[0]
+            if not isinstance(choice, dict) or not isinstance(delta := choice.get("delta"), dict):
+                raise ValueError("invalid_delta")
+            finish = choice.get("finish_reason")
+            if delta.get("tool_calls") or delta.get("function_call"):
+                invalid = True
+            content = delta.get("content")
+            if content is not None:
+                if not isinstance(content, str):
+                    raise ValueError("invalid_content")
+                count += len(content)
+                nonblank |= bool(content.strip())
+                # Drain a rejected response for its final usage event without forwarding more text.
+                try:
+                    _storable_json(content)
+                except ValueError:
+                    invalid = True
+                if content and not invalid and count <= char_limit:
+                    yield content
+    if count > char_limit:
+        raise DirectProviderError("answer_too_long")
+    if finish == "length" or over_budget:
+        raise DirectProviderError("output_limit")
+    if finish != "stop":
+        raise DirectProviderError("model_incomplete")
+    if invalid or not nonblank:
+        raise DirectProviderError("invalid_output")

@@ -24,6 +24,9 @@ from tsz_agent.storage import (
 )
 
 ENTRY_ASSISTANT_VERSION = "entry-assistant:"
+STUDIO_VERSION = ENTRY_ASSISTANT_VERSION + "studio-v1"
+STUDIO_TEXT_LIMIT = 16 * 1024 * 1024
+DIRECT_INPUT_BUDGET = 512 * 1024
 _PENDING_DIRECT_FINALIZATION = text("receipts ? '_direct_finalization'")
 
 
@@ -85,6 +88,7 @@ async def claim[K: str](
     reservation: dict[str, Any],
     *,
     run_limit: int,
+    lease_seconds: int = 60,
     reuse: Callable[[AsyncSession], Awaitable[tuple[Execution[K], dict[str, Any]] | None]]
     | None = None,
     restore_completed: Callable[[dict[str, Any], dict[str, Any]], None] | None = None,
@@ -142,7 +146,7 @@ async def claim[K: str](
             return snapshot, None, None
         section = pending.section
         pending.state = "running"
-        run.deadline = now + timedelta(seconds=60)
+        run.deadline = now + timedelta(seconds=lease_seconds)
         run.view = view.stored_view()
         retry_reason = run.receipts.get(section, {}).get("retry_reason")
         run.receipts = {
@@ -160,10 +164,13 @@ async def claim[K: str](
     )
 
 
-def _available_budget(budget: dict[str, int]) -> bool:
+def _available_budget(budget: dict[str, int], *, studio: bool = False) -> bool:
+    # Studio checks the request's text bytes before packing. Leave room for its
+    # server-owned system prompt and message headers without changing other runs.
+    input_budget = STUDIO_TEXT_LIMIT + 64 * 1024 if studio else DIRECT_INPUT_BUDGET
     return (
         budget["requests"] <= 16
-        and budget["input_bytes"] <= 512 * 1024
+        and budget["input_bytes"] <= input_budget
         and budget["max_output_tokens"] <= 38_400
     )
 
@@ -219,7 +226,7 @@ async def reserve_paid_call(
         budget = _add_budget(
             run.receipts.get("_direct_budget", {}), 1, input_bytes, max_output_tokens
         )
-        if not _available_budget(budget):
+        if not _available_budget(budget, studio=run.version == STUDIO_VERSION):
             return None
         call = new_service_call("assistant", model, max_output_tokens)
         if call_id is not None:

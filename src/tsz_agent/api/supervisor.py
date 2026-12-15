@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, suppress
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Header, Request, Response
+from fastapi.responses import StreamingResponse
 
 from tsz_agent.config import Settings
 from tsz_agent.schemas import ProblemDetails
@@ -16,9 +17,10 @@ from tsz_agent.supervisor import (
     form_assistant,
     gateway,
     lexicon,
+    studio,
     workflow,
 )
-from tsz_agent.supervisor.runtime import AdmissionLimit
+from tsz_agent.supervisor.runtime import STUDIO_TEXT_LIMIT, AdmissionLimit
 
 from .problems import Problem
 
@@ -92,6 +94,33 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
             "dictionary_refresh": active,
             "example_review": gateway.supervisor_selection(settings) is not None,
         }
+
+    @router.post(
+        "/lexicon/studio/chat",
+        response_class=StreamingResponse,
+        responses={
+            200: {
+                "description": "Optional first context line (input_tokens, sent_tokens, compressed), text deltas, then one done or error event.",
+                "content": {"application/x-ndjson": {"schema": {"type": "string"}}},
+            },
+            429: {"description": "Run limit"},
+        },
+    )
+    async def studio_chat(request: Request, body: studio.StudioChat) -> StreamingResponse:
+        # FastAPI has cached the raw body. Count actual bytes, including JSON whitespace
+        # and escapes. Validated data URLs are ASCII and have their own decoded limit.
+        text_bytes = len(await request.body()) - sum(len(image.data_url) for image in body.images)
+        if text_bytes > STUDIO_TEXT_LIMIT:
+            raise Problem(422, "context_limit")
+        try:
+            stream = await studio.start(store, settings, body)
+        except AdmissionLimit as exc:
+            raise Problem(429, "run_limit") from exc
+        return StreamingResponse(
+            stream,
+            media_type="application/x-ndjson",
+            headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+        )
 
     @router.post("/lexicon/dictionary-reference")
     async def dictionary_reference(body: lexicon.DictionaryLookup) -> lexicon.Material:

@@ -109,6 +109,13 @@ class Scope(Strict):
     senses: Annotated[list[SenseContext], Field(max_length=80)]
     existing_pos: Annotated[list[Name], Field(max_length=60)]
     examples: Annotated[list[Text], Field(max_length=50)]
+    studio_instructions: (
+        Annotated[str, Field(min_length=1, max_length=4000, pattern=r"\S")] | SkipJsonSchema[None]
+    ) = Field(
+        default_factory=lambda: None,
+        exclude_if=lambda value: value is None,
+        description="Private editorial preferences. Omit to use ordinary candidate sharing.",
+    )
     example_options: ExampleOptions | SkipJsonSchema[None] = Field(
         default_factory=lambda: None,
         exclude_if=lambda options: options is None,
@@ -127,6 +134,13 @@ class Scope(Strict):
     snapshot_id: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
     # Response negotiation is not part of the immutable business run scope.
     _english_definition_suggestions: bool = PrivateAttr(default=False)
+
+    @field_validator("studio_instructions")
+    @classmethod
+    def valid_studio_instructions(cls, value: str | None) -> str:
+        if value is None:
+            raise ValueError("studio instructions cannot be null")
+        return value
 
     @property
     def single_sense_examples(self) -> bool:
