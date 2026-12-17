@@ -282,9 +282,13 @@ async def test_expansion_requests_hidden_positives(settings, monkeypatch, body):
     assert {row["positive_id"] for row in response.json()["queries"]} == {"P01", "P02", "P03"}
 
 
-async def test_incomplete_expansion_fails_closed(settings, monkeypatch, body):
+@pytest.mark.parametrize(
+    "result",
+    [None, {"queries": [{"positive_id": "P01", "terms": [{"en": "sow", "zh": "播种"}]}]}],
+)
+async def test_invalid_expansion_fails_closed(settings, monkeypatch, body, result):
     async def complete(*args, **kwargs):
-        return {"queries": [{"positive_id": "P01", "terms": [{"en": "sow", "zh": "播种"}]}]}, {}
+        return result, {}
 
     monkeypatch.setattr(gateway, "complete", complete)
     async with client(settings) as http:

@@ -227,6 +227,13 @@ async def complete(
     return value
 
 
+def _validate_model_output[Result: ReviewWire](model: type[Result], raw: object) -> Result:
+    try:
+        return model.model_validate(raw)
+    except ValidationError:
+        raise Problem(503, "model_output_invalid") from None
+
+
 def require_exact(returned: list[str], expected: set[str]) -> None:
     if len(returned) != len(expected) or set(returned) != expected:
         raise Problem(503, "model_output_invalid")
@@ -238,10 +245,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.post("/rank")
     async def rank(body: WordlistRankInput) -> WordlistRankResult:
         raw = await complete(settings, RANK_INSTRUCTION, body, "rank")
-        try:
-            ranked = WordlistRankResult.model_validate(raw)
-        except ValidationError:
-            raise Problem(503, "model_output_invalid") from None
+        ranked = _validate_model_output(WordlistRankResult, raw)
         require_exact(ranked.ordered_ids, {row.id for row in body.candidates})
         if ranked.suitable_count > len(body.candidates):
             raise Problem(503, "model_output_invalid")
@@ -250,10 +254,7 @@ def build_router(settings: Settings) -> APIRouter:
     @router.post("/expand")
     async def expand(body: MultiselectExpandInput) -> MultiselectExpansion:
         raw = await complete(settings, EXPAND_INSTRUCTION, body, "expand")
-        try:
-            result = MultiselectExpansion.model_validate(raw)
-        except ValidationError:
-            raise Problem(503, "model_output_invalid") from None
+        result = _validate_model_output(MultiselectExpansion, raw)
         require_exact(
             [row.positive_id for row in result.queries], {row.id for row in body.positives}
         )
@@ -263,10 +264,7 @@ def build_router(settings: Settings) -> APIRouter:
     async def review(body: MultiselectReviewInput) -> MultiselectReview:
         task = SINGLE_REVIEW_INSTRUCTION if len(body.positives) == 1 else REVIEW_INSTRUCTION
         raw = await complete(settings, task + REVIEW_RULES, body, "review")
-        try:
-            result = MultiselectReview.model_validate(raw)
-        except ValidationError:
-            raise Problem(503, "model_output_invalid") from None
+        result = _validate_model_output(MultiselectReview, raw)
         if result.pause and not result.reviews:
             return result
         require_exact([row.id for row in result.reviews], {row.id for row in body.candidates})
