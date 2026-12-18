@@ -1264,6 +1264,37 @@ def test_adjective_variant_dedupes_after_sort_without_touching_existing_or_other
     ]
 
 
+@pytest.mark.parametrize(
+    "score,expected",
+    [
+        (0.1, 0.1),
+        (99.9, 99.9),
+        (100, 100.0),
+        (100.0, 100.0),
+        (0, None),
+        (100.1, None),
+        (90.25, None),
+        (1.0000000001, None),
+        (True, None),
+        ("99.9", None),
+    ],
+)
+def test_equivalent_commonness_keeps_only_tenths_in_range_without_losing_tags(score, expected):
+    scope = request(["equivalents"]).scope
+    scope.senses = [SenseContext(pos="noun", gloss="one hour")]
+    spoken = {"id": "spoken", "name": "口语"}
+    scope.equivalent_catalog = EquivalentCatalog(registers=[spoken], domains=[])
+    row = {"sense": 0, "word": "钟头"}
+    suggestion = {"commonness": score, "registers": [spoken]}
+    raw = {"items": [{**row, "suggestion": suggestion}]}
+    metadata = {"registers": [spoken], "domains": []}
+    if expected is not None:
+        metadata["commonness"] = expected
+    assert validate_rows("equivalents", raw, scope, Proposals()) == [
+        {**row, "suggestion": metadata}
+    ]
+
+
 def test_equivalents_sort_each_sense_by_commonness_with_unscored_last():
     scope = request(["equivalents"]).scope
     scope.senses = [
@@ -1595,7 +1626,7 @@ async def test_equivalent_metadata_sanitizes_rows_retries_and_checks_industry_sc
                         },
                     },
                     {"sense": 0, "word": "指责", "suggestion": {"commonness": 7.5}},
-                    {"sense": 0, "word": "控告", "suggestion": {"commonness": 100}},
+                    {"sense": 0, "word": "控告", "suggestion": {"commonness": 6.5}},
                     {"sense": 0, "word": ""},
                 ]
             }, {}
@@ -1604,7 +1635,7 @@ async def test_equivalent_metadata_sanitizes_rows_retries_and_checks_industry_sc
         return {
             "accepted": [0, 1, 2],
             "domains": {"0": [1]},
-            "scores": {"0": 95, "1": 75, "2": 120},
+            "scores": {"0": 100, "1": 75, "2": 100.1},
         }, {}
 
     monkeypatch.setattr(runtime.gateway, "complete", complete)
@@ -1635,7 +1666,7 @@ async def test_equivalent_metadata_sanitizes_rows_retries_and_checks_industry_sc
         {
             "sense": 0,
             "word": "指控",
-            "suggestion": {"commonness": 95.0, "registers": [], "domains": [law]},
+            "suggestion": {"commonness": 100.0, "registers": [], "domains": [law]},
         },
         {
             "sense": 0,
