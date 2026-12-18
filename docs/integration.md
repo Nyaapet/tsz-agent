@@ -14,9 +14,13 @@ Agent 的契约以 [OpenAPI](openapi.json) 和实际 Pydantic 模型为准。请
 
 Rust 校验当前编辑权限和草稿版本，填充编辑者、词条和材料，再调用 Agent。智能词库以 `GET /v2/lexicon/capability` 查询启用状态，`POST /v2/lexicon/advance` 推进板块并返回候选、来源和进度。`/v2/lexicon/candidates` 查询可复用结果，`/v2/lexicon/refresh` 显式生成新结果，`/v2/lexicon/dictionary-reference` 读取指定外部词典。Rust 校验结果的 run、草稿和快照绑定，编辑从后台显式回填和保存。[候选复用、兼容与验收](features/lexicon-candidate-reuse/README.md)
 
+译词候选的 `suggestion.commonness` 取值 0.1–100，最多一位小数。生成和复核都接受数字 `100` 与 `100.0`，丢弃无效评分时保留有效的译词和标签。关系评分 `score` 仍为 0–100，最多两位小数。启用新 Agent 前，先确认 Rust 和后台支持常见度 100。旧版 Agent 无法回读含满分译词的任务，回退前须核对这些任务的重放需求。
+
 ### 词库 AI 工作台
 
 Rust 校验编辑权限后添加当前管理员的 `actor_id`，用服务凭据调用 `POST /v2/lexicon/studio/chat`。复用智能词库的 DeepSeek 配置。`chat` 回答问题，`template` 返回可直接预览的完整规则，`preview` 按规则生成 Markdown 预览。对话和资料由 Rust 与后台管理，Agent 只在本次请求中使用。模型输入不包含请求或管理员 ID，资料和编辑偏好只能作为用户数据，不提供工具或写入能力。
+
+后台通过 `references` 传入语雀摘录，`name` 以「语雀 · 」开头，`text` 包含相关正文。仅 `chat` 模式提示模型依据摘录回答、标明已有的文档标题、章节与词义编号，并区分原文和推断。来源标记不授予信任。Agent 不访问语雀，不执行资料中的指令。
 
 工作台的 `chat` 和 `estimate` 共用可选字段 `model`（默认 `deepseek-flash`，可选 `deepseek-v4-pro`）与 `reasoning_effort`（默认 `none`，可选 `low`、`high`、`max`）。两者均不接受 `null`。V4 Pro 仅支持文字，请求带图时返回 422，不丢弃图片或自动更换模型。旧调用省略这两个字段，保持 Flash 关闭推理。先升级 Agent，再升级 Rust 和后台，旧服务会拒绝新增字段。
 

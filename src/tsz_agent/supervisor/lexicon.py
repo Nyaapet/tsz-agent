@@ -252,11 +252,19 @@ class Definition(BySense):
 
 
 class EquivalentSuggestion(Strict):
-    commonness: Annotated[float, Field(ge=0.1, le=99.9, multiple_of=0.1)] | None = Field(
-        default=None, exclude_if=lambda score: score is None
+    commonness: Annotated[float, Field(strict=True, ge=0.1, le=100, multiple_of=0.1)] | None = (
+        Field(default=None, exclude_if=lambda score: score is None)
     )
     registers: list[EquivalentOption] = Field(default_factory=list, max_length=12)
     domains: list[EquivalentOption] = Field(default_factory=list, max_length=12)
+
+    @field_validator("commonness")
+    @classmethod
+    def validate_precision(cls, score: float | None) -> float | None:
+        # Pydantic's multiple_of allows small floating-point deviations from a tenth.
+        if score is not None and score != round(score, 1):
+            raise ValueError("commonness must have at most one decimal place")
+        return score
 
 
 class SelectedEquivalentSense(BySense):
@@ -427,8 +435,8 @@ EQUIVALENT_REVIEW_TASK = (
     "如果提供 domains，只核准与当前义项和译词直接相关的行业；职业、实体或译词仅偶尔出现在该行业不够。"
     "例如『指控』不能标医学，化学元素『镭』也不能因某种用途就默认为医学。没有明确行业则不要保留。"
     "domains 返回对象，键是已通过候选的 index 字符串，值是可保留的行业序号数组（从零开始，序号来自输入，不新增）。"
-    "只有 rescore=true 时，才按照 0.1–99.9 的绝对尺度重新估计 commonness，避免错用 0–10 量表。"
-    "该义项最常用的直接译法通常 85–99.9，常用替代 60–84.9；极少见才接近 10。各条独立评分，不必相加为 100。"
+    "只有 rescore=true 时，才按照 0.1–100 的绝对尺度重新估计 commonness，避免错用 0–10 量表。"
+    "该义项最常用的直接译法通常 85–100，常用替代 60–84.9；极少见才接近 10。各条独立评分，不必相加为 100。"
     "scores 返回对象，键是已通过候选的 index 字符串，值是一位小数以内的数值；不重评就省略。"
     '只返回 JSON，例如 {"accepted":[0,2],"slang":[],"registers":{"2":[0]},"domains":{"0":[0]},"scores":{"2":85}}。'
 )
@@ -541,7 +549,7 @@ AGENTS: dict[Section, SectionAgent] = {
         "若输入有 equivalent_catalog，优先为 existing_senses 的 equivalent_words 逐条给建议，"
         "保留原始译词文字。整批最多 24 条，优先覆盖已有译词，有剩余额度再补新译词。"
         "建议填 suggestion：commonness 是当前词义的通用常见度估计，"
-        "范围 0.1 到 99.9，最常用的直接译法通常 85–99.9，常用替代 60–84.9。不是 0–10 量表、置信度或百分比。"
+        "取值 0.1–100，最多一位小数。最常用的直接译法通常 85–100，常用替代 60–84.9。不是 0–10 量表、置信度或百分比。"
         "registers 和 domains 只从 equivalent_catalog 对应目录复制 id 与 name，允许多选。"
         "逐条判断译词自身的语体，不要整组一律留空：明显用于日常对话的可标口语，"
         "明显偏书面或正式的用目录中对应的标签；无明显语体限制且目录含中性或通用语体时可选该项。"
