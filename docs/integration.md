@@ -42,7 +42,7 @@ Rust 校验编辑权限后添加当前管理员的 `actor_id`，用服务凭据�
 
 只有显式传入 `context_report=true` 时，成功启动的 NDJSON 流首行返回一次上下文估计，例如 `{"type":"context","input_tokens":943719,"sent_tokens":703805,"compressed":true}`。两个计数分别表示压缩前、实际送出的预计输入量。未压缩时两者相等。该选项不改变请求身份，重复请求仍只派发一次。旧客户端不传该字段，保留原有事件序列。
 
-`graded=true` 仅用于 `preview`。首次生成请求 JSON 对象，包含 `word`、`groups` 和待人工复核的字符串数组 `pending`。每个区间有唯一 `id`、英文词性全称 `pos`、中英文标题 `zh` 和 `en`、义项数组 `senses`，可选区间专属的 `pending`。每个义项有 `id`、`kind`（`core` 或 `derived`）、`zh`、`level`、`definitions` 和 `examples`。每区至少一个核心义。每义的 `definitions` 分别用 `A1`、`A2`、`B1`、`B2`、`C1` 和 `C2` 六个键为同一含义编写英文释义，禁用目标词及其屈折形式。每义至少一条例句，包含 `id`、指向所属义项 ID 的 `ref`、中文场景 `scene`、`level`、含目标词或词形的 `en` 和译文 `zh`。义项和例句的 `level` 分别从六档中估计教学难度。所有 ID 全文唯一。Agent 原样转发增量，后台拼接后解析、检查、统计并展示。传输成功不代表分级和语义已通过审核。
+`graded=true` 仅用于 `preview`。首次生成请求 JSON 对象，包含 `word`、`groups` 和待人工复核的字符串数组 `pending`。每个区间有唯一 `id`、英文词性全称 `pos`、中英文标题 `zh` 和 `en`、词义数组 `senses`，可选区间专属的 `pending`。每个词义有 `id`、`kind`（`core` 或 `derived`）、`zh`、`level`、`definitions` 和 `examples`。每区至少一个核心义。每义的 `definitions` 分别用 `A1`、`A2`、`B1`、`B2`、`C1` 和 `C2` 六个键为同一含义编写英文释义，禁用目标词及其屈折形式。每义至少一条例句，包含 `id`、指向所属词义 ID 的 `ref`、中文场景 `scene`、`level`、含目标词或词形的 `en` 和译文 `zh`。词义和例句的 `level` 分别从六档中估计教学难度。所有 ID 全文唯一。Agent 原样转发增量，后台拼接后解析、检查、统计并展示。传输成功不代表分级和语义已通过审核。
 
 响应为 `application/x-ndjson`。每个 `{"type":"delta","text":"内容"}` 只追加正文，收到 `{"type":"done"}` 才表示本次输出完整。收到 `{"type":"error","code":"output_limit"}` 等失败事件、断流或取消时保留未完成状态，不自动重发。用户显式续写时，以新的 `request_id` 发送已显示的原样前缀 `continuation`，保留首尾空白，非空且最多 32000 字符。模型只补尾部，分级预览的尾部不单独强制 JSON 对象格式。问答、模板、预览每轮输出最多 32000 字符，前缀另计。
 
@@ -86,7 +86,7 @@ Rust 用服务凭据和 `x-tsz-next-section-candidates: v1`、`x-tsz-next-shared
 
 Rust 为词表选义练习取同表候选，仍有缺口时再查可教学的公开词库。候选与真实读法的冲突、发布状态和等级由 Rust 核对。模型只在有选择余地时排序。私有授权批次、词表标识、用户资料和私人备注都不进入模型请求。
 
-后台任务通过服务鉴权调用 `POST /v2/learning/multiselect/rank`。沿用现有默认关闭的多选审核开关。请求必须带 `scope=wordlist`、`direction`（`en_to_zh` 或 `zh_to_en`）、`level`（CEFR）、1–3 个可见的已选义项及 2–12 个候选。每个候选只携带请求内短编号、词形、展示释义和可选例证。响应的 `ordered_ids` 是输入候选编号的完整排列，`suitable_count` 为排在前面且模型认为合适的数量，可以为 0。模型无权创建、删除、批准或发布选项。
+后台任务通过服务鉴权调用 `POST /v2/learning/multiselect/rank`。沿用现有默认关闭的多选审核开关。请求必须带 `scope=wordlist`、`direction`（`en_to_zh` 或 `zh_to_en`）、`level`（CEFR）、1–3 个可见的已选词义及 2–12 个候选。每个候选只携带请求内短编号、词形、展示释义和可选例证。响应的 `ordered_ids` 是输入候选编号的完整排列，`suitable_count` 为排在前面且模型认为合适的数量，可以为 0。模型无权创建、删除、批准或发布选项。
 
 Rust 反转展示顺序再请求一次，保留相同的短编号。两轮均认为合适的排在前面，然后按两次名次之和排序。结果只影响安全候选的抽样权重。服务关闭、超时、返回漏项、重复、越界或添加新编号时，仍使用普通排序。缓存按方向、等级、口音、发布、证据版本和短名单内容指纹隔离。换版后重新核对。旧的结构题继续用下述协议，已有队列不改写。
 
