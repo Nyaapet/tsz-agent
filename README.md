@@ -10,6 +10,26 @@ Python 3.13，依赖用 uv 安装。CI 和容器目前使用 uv 0.11.16，版本
 
 先在仓库根目录安装依赖并迁移独立数据库，再启动 API。
 
+### ARM64 与 multi-platform 镜像
+
+现有 `tshb-test` 发布工作流继续构建 `linux/amd64` 归档。需要在 Apple silicon 或 Docker Sandboxes 中运行 Agent 时，使用 Buildx 的独立入口：
+
+```sh
+# 本地 ARM64 验证，镜像会加载到当前 Docker Engine
+MULTIPLATFORM_PLATFORMS=linux/arm64 \
+  deploy/build-multiplatform.sh load tsz-agent:arm64 .
+
+# 生成包含 amd64 与 arm64 的 OCI manifest 归档
+MULTIPLATFORM_OUTPUT=/tmp/tsz-agent.oci \
+  deploy/build-multiplatform.sh oci tsz-agent:multi .
+
+# 发布到有权限的 registry
+MULTIPLATFORM_PLATFORMS=linux/amd64,linux/arm64 \
+  deploy/build-multiplatform.sh push registry.example.com/tsz-agent:TAG .
+```
+
+`load` 模式只接受一个平台。multi-platform manifest 需要 `push` 或 `oci` 输出，不能直接加载到本地 Docker image store。
+
 ```sh
 uv sync --locked
 uv run --env-file .env alembic upgrade head
