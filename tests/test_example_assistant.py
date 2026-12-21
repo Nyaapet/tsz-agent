@@ -86,6 +86,7 @@ async def test_original_index_and_edited_copy_are_bound_to_one_question(chat, st
         "level": "A1",
         "translation": "明天是星期天。",
     }
+    assert context["pre_a1_allowed"] is False
     assert context["current"] == body["current"]
     assert context["history"] == body["history"] and context["target"] == {"index": 1}
     assert context["sense"] == {"pos": "noun", "gloss": "明天"}
@@ -180,6 +181,7 @@ async def test_invalid_and_stale_targets_cannot_spend(chat, store, settings):
         {"changes": [{"field": "translation", "before": "", "after": " "}]},
         {"changes": [{"field": "level", "before": "A1", "after": "A1"}]},
         {"changes": [{"field": "level", "before": "A1", "after": "B3"}]},
+        {"changes": [{"field": "level", "before": "A1", "after": "Pre-A1"}]},
         {"changes": [{"field": "translation", "before": "", "after": "x" * 501}]},
         {"result_type": "answer"},
         {"changes": []},
@@ -192,6 +194,7 @@ async def test_invalid_and_stale_targets_cannot_spend(chat, store, settings):
         "empty",
         "unchanged",
         "level",
+        "unrequested_intro",
         "length",
         "answer",
         "missing",
@@ -245,3 +248,11 @@ async def test_example_assistant_keeps_single_dispatch_on_malformed_json(chat):
     response = await client.post(PATH, json=body)
     assert response.status_code == 503 and response.json()["code"] == "invalid_output"
     assert len(calls) == 1
+
+
+def test_pre_a1_example_options():
+    from tsz_agent.supervisor.lexicon import ExampleOptions
+
+    levels = ["Pre-A1", "A1", "A2", "B1", "B2", "C1", "C2"]
+    options = ExampleOptions(count=7, levels=levels, scene="", requirements="", translate=True)
+    assert options.levels == levels

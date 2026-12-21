@@ -1,11 +1,12 @@
 from datetime import date, datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Literal, get_args
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-Level = Literal["A1", "A2", "B1", "B2", "C1", "C2"]
+Level = Literal["Pre-A1", "A1", "A2", "B1", "B2", "C1", "C2"]
+LEVELS = get_args(Level)
 Profile = Literal["BrE", "AmE"]
 OptionId = Literal["A", "B", "C", "D"]
 Capability = Literal["vocabulary_mcq_zh_en"]

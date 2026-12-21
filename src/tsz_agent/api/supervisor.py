@@ -94,6 +94,7 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
             "section_generation_candidates": active,
             "dictionary_refresh": active,
             "example_review": gateway.supervisor_selection(settings) is not None,
+            "pre_a1_v1": active,
         }
 
     async def check_studio_size(request: Request, body: studio.StudioChat) -> None:

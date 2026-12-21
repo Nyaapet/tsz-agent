@@ -15,6 +15,7 @@ from pydantic import (
 )
 
 from tsz_agent.config import Settings
+from tsz_agent.schemas import Level
 from tsz_agent.supervisor import gateway
 
 from .problems import Problem
@@ -137,7 +138,7 @@ class MultiselectReviewInput(MultiselectExpandInput):
 class WordlistRankInput(MultiselectReviewInput):
     scope: Literal["wordlist"]
     direction: Literal["en_to_zh", "zh_to_en"]
-    level: Literal["A1", "A2", "B1", "B2", "C1", "C2"]
+    level: Level
     candidates: Annotated[list[MultiselectCandidate], Field(min_length=2, max_length=12)]
 
 

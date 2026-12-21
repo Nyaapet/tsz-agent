@@ -2161,6 +2161,7 @@ async def test_dictionary_reference_retries_only_the_selected_source(settings, m
             "section_generation_candidates": True,
             "dictionary_refresh": True,
             "example_review": True,
+            "pre_a1_v1": True,
         }
         path = "/v2/lexicon/dictionary-reference"
         request_body = {"headword": "center", "source": name}

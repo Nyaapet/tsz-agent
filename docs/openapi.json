@@ -258,6 +258,7 @@
           },
           "level": {
             "enum": [
+              "Pre-A1",
               "A1",
               "A2",
               "B1",
@@ -776,6 +777,7 @@
             "anyOf": [
               {
                 "enum": [
+                  "Pre-A1",
                   "A1",
                   "A2",
                   "B1",
@@ -1168,6 +1170,7 @@
         "properties": {
           "level": {
             "enum": [
+              "Pre-A1",
               "A1",
               "A2",
               "B1",
@@ -1347,6 +1350,7 @@
         "properties": {
           "level": {
             "enum": [
+              "Pre-A1",
               "A1",
               "A2",
               "B1",
@@ -1391,6 +1395,7 @@
           "levels": {
             "items": {
               "enum": [
+                "Pre-A1",
                 "A1",
                 "A2",
                 "B1",
@@ -1400,7 +1405,7 @@
               ],
               "type": "string"
             },
-            "maxItems": 6,
+            "maxItems": 7,
             "title": "Levels",
             "type": "array",
             "uniqueItems": true
@@ -1923,6 +1928,7 @@
           },
           "question_level": {
             "enum": [
+              "Pre-A1",
               "A1",
               "A2",
               "B1",
@@ -3773,6 +3779,7 @@
           },
           "question_level": {
             "enum": [
+              "Pre-A1",
               "A1",
               "A2",
               "B1",
@@ -4300,6 +4307,7 @@
           },
           "level": {
             "enum": [
+              "Pre-A1",
               "A1",
               "A2",
               "B1",
@@ -4943,6 +4951,7 @@
           },
           "level": {
             "enum": [
+              "Pre-A1",
               "A1",
               "A2",
               "B1",
