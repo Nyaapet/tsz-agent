@@ -1,9 +1,7 @@
 import unicodedata
 
 from tsz_agent.clients.tsz import TaskError
-from tsz_agent.schemas import Candidate, DraftProposal, GenerationContext
-
-LEVELS = ("A1", "A2", "B1", "B2", "C1", "C2")
+from tsz_agent.schemas import LEVELS, Candidate, DraftProposal, GenerationContext
 
 
 def normalize(value: str) -> str:

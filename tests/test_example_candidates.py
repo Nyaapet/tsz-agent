@@ -164,3 +164,14 @@ def test_generated_examples_obey_requested_scope(invalid):
         rows[0].update(invalid)
     with pytest.raises(ValueError):
         validate_rows("examples", {"items": rows}, scope, Proposals())
+
+
+def test_pre_a1_examples_require_explicit_request():
+    rows = translated_items()
+    for row in rows:
+        row["level"] = "Pre-A1"
+    scope = generation(example_options={**OPTIONS, "levels": []}).scope
+    with pytest.raises(ValueError, match="unrequested_level"):
+        validate_rows("examples", {"items": rows}, scope, Proposals())
+    scope = generation(example_options={**OPTIONS, "levels": ["Pre-A1"]}).scope
+    assert len(validate_rows("examples", {"items": rows}, scope, Proposals())) == len(rows)
