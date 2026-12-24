@@ -12,8 +12,10 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response
 
+from tsz_agent import meaning
 from tsz_agent.api import multiselect, v1
 from tsz_agent.api import supervisor as supervisor_api
+from tsz_agent.api.meaning import AgentAPI
 from tsz_agent.api.problems import Problem
 from tsz_agent.chatgpt_auth import AuthStore, drain_token_tasks
 from tsz_agent.chatgpt_login import (
@@ -46,7 +48,7 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
             if owned_store:
                 await store.close()
 
-    app = FastAPI(
+    app = AgentAPI(
         title="TSZ Agent",
         version="2.0.0",
         lifespan=lifespan,
@@ -69,12 +71,16 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         return await problem_response(request, Problem(503 if exc.retryable else 422, exc.code))
 
     async def authorized(
+        request: Request,
         credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     ) -> None:
         if credentials is None or not secrets.compare_digest(
             credentials.credentials.encode(), settings.api_token.get_secret_value().encode()
         ):
             raise Problem(401, "invalid_service_token")
+        versions = request.headers.getlist(meaning.HEADER)
+        if versions and versions != [meaning.VERSION]:
+            raise Problem(422, "invalid_request")
 
     @app.middleware("http")
     async def request_id(
@@ -86,6 +92,10 @@ def create_app(settings: Settings | None = None, store: Store | None = None) -> 
         except Exception as exc:
             response = await unexpected_response(request, exc)
         response.headers["x-request-id"] = request.state.request_id
+        if request.url.path.startswith(("/v1/", "/v2/")):
+            response.headers.add_vary_header(meaning.HEADER)
+            if request.headers.getlist(meaning.HEADER) == [meaning.VERSION]:
+                response.headers[meaning.HEADER] = meaning.VERSION
         if request.url.path.startswith(("/v1/chatgpt", "/v2/lexicon/studio/")):
             response.headers["Cache-Control"] = "no-store"
         return response

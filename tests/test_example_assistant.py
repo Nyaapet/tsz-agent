@@ -77,6 +77,11 @@ async def test_original_index_and_edited_copy_are_bound_to_one_question(chat, st
         "sources": [SOURCE],
     }
     assert (await client.post(PATH, json=body)).json() == response.json()
+    current = deepcopy(body)
+    scope = current["generation"]["scope"]
+    scope["meanings"] = scope.pop("senses")
+    replay = await client.post(PATH, json=current, headers={"X-TSZ-Meaning": "v1"})
+    assert replay.json() == response.json()
     conflict = await client.post(PATH, json={**body, "target": {"index": 0}})
     assert conflict.status_code == 409 and conflict.json()["code"] == "run_scope_changed"
     assert len(calls) == 1 and "tools" not in calls[0]

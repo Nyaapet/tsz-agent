@@ -8,6 +8,7 @@ from pathlib import Path
 from pydantic import BaseModel, SecretStr
 from pydantic.json_schema import models_json_schema
 
+from tsz_agent.api.meaning import describe_models
 from tsz_agent.app import create_app
 from tsz_agent.config import Settings
 from tsz_agent.schemas import CandidatePage, CandidateSearch, EntriesRequest, GenerationContext
@@ -37,6 +38,7 @@ async def export(check: bool) -> None:
         [(model, "validation") for model in source_models],
         title="Agent validation for tsz-rust internal contract v1",
     )
+    describe_models(source["$defs"])
     for name, content in [("openapi.json", spec), ("tsz-input.schema.json", source)]:
         path = Path("docs") / name
         output = json.dumps(content, ensure_ascii=False, indent=2, sort_keys=True) + "\n"

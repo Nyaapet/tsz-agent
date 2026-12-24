@@ -35,13 +35,14 @@ from tsz_agent.storage import Store
 from tsz_agent.supervisor.example_review_store import reconcile_expired_unsent
 from tsz_agent.supervisor.runtime import reconcile_direct_finalizations
 
+from .meaning import MeaningRoute
 from .problems import Problem
 
 
 def build_router(
     settings: Settings, store: Store, probes: ProbeService, chatgpt: ChatGPTLoginService
 ) -> APIRouter:
-    router = APIRouter()
+    router = APIRouter(route_class=MeaningRoute)
 
     async def reconcile_service_calls() -> None:
         await reconcile_expired_unsent(store)

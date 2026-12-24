@@ -827,6 +827,12 @@
             ],
             "title": "Grammar"
           },
+          "meaning": {
+            "exclusiveMaximum": 100.0,
+            "minimum": 0.0,
+            "title": "Meaning",
+            "type": "integer"
+          },
           "other_english": {
             "anyOf": [
               {
@@ -839,16 +845,10 @@
               }
             ],
             "title": "Other English"
-          },
-          "sense": {
-            "exclusiveMaximum": 100.0,
-            "minimum": 0.0,
-            "title": "Sense",
-            "type": "integer"
           }
         },
         "required": [
-          "sense",
+          "meaning",
           "english",
           "explanation"
         ],
@@ -864,10 +864,10 @@
             "title": "Evidence",
             "type": "string"
           },
-          "sense": {
+          "meaning": {
             "exclusiveMaximum": 100.0,
             "minimum": 0.0,
-            "title": "Sense",
+            "title": "Meaning",
             "type": "integer"
           },
           "source_locator": {
@@ -886,7 +886,7 @@
           }
         },
         "required": [
-          "sense",
+          "meaning",
           "usage",
           "source_locator",
           "evidence"
@@ -1050,10 +1050,10 @@
       "Equivalent": {
         "additionalProperties": false,
         "properties": {
-          "sense": {
+          "meaning": {
             "exclusiveMaximum": 100.0,
             "minimum": 0.0,
-            "title": "Sense",
+            "title": "Meaning",
             "type": "integer"
           },
           "suggestion": {
@@ -1074,7 +1074,7 @@
           }
         },
         "required": [
-          "sense",
+          "meaning",
           "word"
         ],
         "title": "Equivalent",
@@ -1181,10 +1181,10 @@
             "title": "Level",
             "type": "string"
           },
-          "sense": {
+          "meaning": {
             "exclusiveMaximum": 100.0,
             "minimum": 0.0,
-            "title": "Sense",
+            "title": "Meaning",
             "type": "integer"
           },
           "text": {
@@ -1195,7 +1195,7 @@
           }
         },
         "required": [
-          "sense",
+          "meaning",
           "text",
           "level"
         ],
@@ -1381,6 +1381,32 @@
           "translation"
         ],
         "title": "ExampleCurrent",
+        "type": "object"
+      },
+      "ExampleMeaningHint": {
+        "additionalProperties": false,
+        "properties": {
+          "example": {
+            "minimum": 0.0,
+            "title": "Example",
+            "type": "integer"
+          },
+          "meanings": {
+            "items": {
+              "minimum": 0.0,
+              "type": "integer"
+            },
+            "maxItems": 80,
+            "minItems": 1,
+            "title": "Meanings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "example",
+          "meanings"
+        ],
+        "title": "ExampleMeaningHint",
         "type": "object"
       },
       "ExampleOptions": {
@@ -1614,32 +1640,6 @@
           "items"
         ],
         "title": "ExampleReviewResult",
-        "type": "object"
-      },
-      "ExampleSenseHint": {
-        "additionalProperties": false,
-        "properties": {
-          "example": {
-            "minimum": 0.0,
-            "title": "Example",
-            "type": "integer"
-          },
-          "senses": {
-            "items": {
-              "minimum": 0.0,
-              "type": "integer"
-            },
-            "maxItems": 80,
-            "minItems": 1,
-            "title": "Senses",
-            "type": "array"
-          }
-        },
-        "required": [
-          "example",
-          "senses"
-        ],
-        "title": "ExampleSenseHint",
         "type": "object"
       },
       "ExampleTarget": {
@@ -2047,6 +2047,12 @@
       "Group": {
         "additionalProperties": false,
         "properties": {
+          "meaning": {
+            "exclusiveMaximum": 100.0,
+            "minimum": 0.0,
+            "title": "Meaning",
+            "type": "integer"
+          },
           "name_en": {
             "maxLength": 100,
             "minLength": 1,
@@ -2058,16 +2064,10 @@
             "minLength": 1,
             "title": "Name Zh",
             "type": "string"
-          },
-          "sense": {
-            "exclusiveMaximum": 100.0,
-            "minimum": 0.0,
-            "title": "Sense",
-            "type": "integer"
           }
         },
         "required": [
-          "sense",
+          "meaning",
           "name_en",
           "name_zh"
         ],
@@ -2241,6 +2241,75 @@
           "status"
         ],
         "title": "Material",
+        "type": "object"
+      },
+      "Meaning": {
+        "additionalProperties": false,
+        "properties": {
+          "gloss": {
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Gloss",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "Pre-A1",
+              "A1",
+              "A2",
+              "B1",
+              "B2",
+              "C1",
+              "C2"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "pos": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Pos",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pos",
+          "gloss",
+          "level"
+        ],
+        "title": "Meaning",
+        "type": "object"
+      },
+      "MeaningContext": {
+        "additionalProperties": false,
+        "properties": {
+          "equivalent_words": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Equivalent Words",
+            "type": "array"
+          },
+          "gloss": {
+            "maxLength": 500,
+            "title": "Gloss",
+            "type": "string"
+          },
+          "pos": {
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Pos",
+            "type": "string"
+          }
+        },
+        "required": [
+          "pos",
+          "gloss"
+        ],
+        "title": "MeaningContext",
         "type": "object"
       },
       "ModelCallCost": {
@@ -3538,18 +3607,18 @@
             "title": "Groups",
             "type": "array"
           },
+          "meanings": {
+            "items": {
+              "$ref": "#/components/schemas/Meaning"
+            },
+            "title": "Meanings",
+            "type": "array"
+          },
           "relations": {
             "items": {
               "$ref": "#/components/schemas/Relation"
             },
             "title": "Relations",
-            "type": "array"
-          },
-          "senses": {
-            "items": {
-              "$ref": "#/components/schemas/Sense"
-            },
-            "title": "Senses",
             "type": "array"
           },
           "translations": {
@@ -3626,18 +3695,18 @@
             "title": "Kind",
             "type": "string"
           },
+          "meaning": {
+            "exclusiveMaximum": 100.0,
+            "minimum": 0.0,
+            "title": "Meaning",
+            "type": "integer"
+          },
           "score": {
             "maximum": 100.0,
             "minimum": 0.0,
             "multipleOf": 0.01,
             "title": "Score",
             "type": "number"
-          },
-          "sense": {
-            "exclusiveMaximum": 100.0,
-            "minimum": 0.0,
-            "title": "Sense",
-            "type": "integer"
           },
           "word": {
             "maxLength": 200,
@@ -3648,7 +3717,7 @@
           }
         },
         "required": [
-          "sense",
+          "meaning",
           "kind",
           "word",
           "gloss",
@@ -4131,18 +4200,18 @@
               }
             ]
           },
-          "example_options": {
-            "$ref": "#/components/schemas/ExampleOptions",
-            "description": "Only for standalone examples with exactly one sense and no input examples.",
-            "title": "Example Options"
-          },
-          "example_sense_hints": {
+          "example_meaning_hints": {
             "items": {
-              "$ref": "#/components/schemas/ExampleSenseHint"
+              "$ref": "#/components/schemas/ExampleMeaningHint"
             },
             "maxItems": 50,
-            "title": "Example Sense Hints",
+            "title": "Example Meaning Hints",
             "type": "array"
+          },
+          "example_options": {
+            "$ref": "#/components/schemas/ExampleOptions",
+            "description": "Only for standalone examples with exactly one meaning and no input examples.",
+            "title": "Example Options"
           },
           "examples": {
             "items": {
@@ -4185,6 +4254,14 @@
             "title": "Headword",
             "type": "string"
           },
+          "meanings": {
+            "items": {
+              "$ref": "#/components/schemas/MeaningContext"
+            },
+            "maxItems": 80,
+            "title": "Meanings",
+            "type": "array"
+          },
           "medium": {
             "enum": [
               "zh-Hans",
@@ -4202,7 +4279,7 @@
             "items": {
               "enum": [
                 "forms",
-                "senses",
+                "meanings",
                 "groups",
                 "grammar",
                 "definitions",
@@ -4217,14 +4294,6 @@
             "maxItems": 10,
             "minItems": 1,
             "title": "Sections",
-            "type": "array"
-          },
-          "senses": {
-            "items": {
-              "$ref": "#/components/schemas/SenseContext"
-            },
-            "maxItems": 80,
-            "title": "Senses",
             "type": "array"
           },
           "snapshot_id": {
@@ -4258,7 +4327,7 @@
           "medium",
           "target",
           "sections",
-          "senses",
+          "meanings",
           "existing_pos",
           "examples",
           "catalog",
@@ -4296,75 +4365,6 @@
         "title": "SemanticReview",
         "type": "object"
       },
-      "Sense": {
-        "additionalProperties": false,
-        "properties": {
-          "gloss": {
-            "maxLength": 500,
-            "minLength": 1,
-            "title": "Gloss",
-            "type": "string"
-          },
-          "level": {
-            "enum": [
-              "Pre-A1",
-              "A1",
-              "A2",
-              "B1",
-              "B2",
-              "C1",
-              "C2"
-            ],
-            "title": "Level",
-            "type": "string"
-          },
-          "pos": {
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Pos",
-            "type": "string"
-          }
-        },
-        "required": [
-          "pos",
-          "gloss",
-          "level"
-        ],
-        "title": "Sense",
-        "type": "object"
-      },
-      "SenseContext": {
-        "additionalProperties": false,
-        "properties": {
-          "equivalent_words": {
-            "items": {
-              "maxLength": 200,
-              "minLength": 1,
-              "type": "string"
-            },
-            "maxItems": 24,
-            "title": "Equivalent Words",
-            "type": "array"
-          },
-          "gloss": {
-            "maxLength": 500,
-            "title": "Gloss",
-            "type": "string"
-          },
-          "pos": {
-            "maxLength": 100,
-            "minLength": 1,
-            "title": "Pos",
-            "type": "string"
-          }
-        },
-        "required": [
-          "pos",
-          "gloss"
-        ],
-        "title": "SenseContext",
-        "type": "object"
-      },
       "SourceRef": {
         "additionalProperties": false,
         "properties": {
@@ -4383,6 +4383,11 @@
             "title": "Form Id",
             "type": "string"
           },
+          "meaning_id": {
+            "format": "uuid",
+            "title": "Meaning Id",
+            "type": "string"
+          },
           "pos_id": {
             "format": "uuid",
             "title": "Pos Id",
@@ -4392,25 +4397,20 @@
             "format": "uuid",
             "title": "Publication Id",
             "type": "string"
-          },
-          "sense_id": {
-            "format": "uuid",
-            "title": "Sense Id",
-            "type": "string"
           }
         },
         "required": [
           "entry_id",
           "publication_id",
           "pos_id",
-          "sense_id",
+          "meaning_id",
           "definition_id",
           "form_id"
         ],
         "title": "SourceRef",
         "type": "object"
       },
-      "Step_Literal__forms____senses____groups____grammar____definitions____equivalents____relations____dialect____examples____translations___": {
+      "Step_Literal__forms____meanings____groups____grammar____definitions____equivalents____relations____dialect____examples____translations___": {
         "additionalProperties": false,
         "properties": {
           "error": {
@@ -4421,7 +4421,7 @@
           "section": {
             "enum": [
               "forms",
-              "senses",
+              "meanings",
               "groups",
               "grammar",
               "definitions",
@@ -4449,7 +4449,7 @@
           "section",
           "state"
         ],
-        "title": "Step[Literal['forms', 'senses', 'groups', 'grammar', 'definitions', 'equivalents', 'relations', 'dialect', 'examples', 'translations']]",
+        "title": "Step[Literal['forms', 'meanings', 'groups', 'grammar', 'definitions', 'equivalents', 'relations', 'dialect', 'examples', 'translations']]",
         "type": "object"
       },
       "StudioChat": {
@@ -4911,7 +4911,7 @@
           },
           "steps": {
             "items": {
-              "$ref": "#/components/schemas/Step_Literal__forms____senses____groups____grammar____definitions____equivalents____relations____dialect____examples____translations___"
+              "$ref": "#/components/schemas/Step_Literal__forms____meanings____groups____grammar____definitions____equivalents____relations____dialect____examples____translations___"
             },
             "title": "Steps",
             "type": "array"
@@ -10934,6 +10934,18 @@
     "/v1/review-events": {
       "post": {
         "operationId": "review_event_v1_review_events_post",
+        "parameters": [
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -11221,6 +11233,16 @@
             "schema": {
               "format": "uuid",
               "title": "Idempotency-Key",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
               "type": "string"
             }
           }
@@ -11514,6 +11536,16 @@
               "title": "Run Id",
               "type": "string"
             }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11793,6 +11825,16 @@
             "schema": {
               "format": "uuid",
               "title": "Run Id",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
               "type": "string"
             }
           }
@@ -13202,6 +13244,16 @@
               "description": "v1 requests optional English definition level and style suggestions.",
               "title": "X-Tsz-Next-Definition-Suggestions"
             }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -13500,6 +13552,16 @@
               ],
               "description": "v1 requests optional English definition level and style suggestions.",
               "title": "X-Tsz-Next-Definition-Suggestions"
+            }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
             }
           }
         ],
@@ -14342,6 +14404,16 @@
             "schema": {
               "const": "deepseek-api-v1",
               "title": "X-Tsz-Entry-Assistant-Profile",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
               "type": "string"
             }
           }
@@ -15307,6 +15379,16 @@
               "title": "X-Tsz-Next-Shared-Candidates",
               "type": "string"
             }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -15599,6 +15681,16 @@
             "schema": {
               "const": "v1",
               "title": "X-Tsz-Next-Shared-Candidates",
+              "type": "string"
+            }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
               "type": "string"
             }
           }
@@ -15903,6 +15995,16 @@
               "description": "v1 requests optional English definition level and style suggestions.",
               "title": "X-Tsz-Next-Definition-Suggestions"
             }
+          },
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -16184,6 +16286,18 @@
     "/v2/lexicon/studio/chat": {
       "post": {
         "operationId": "studio_chat_v2_lexicon_studio_chat_post",
+        "parameters": [
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -16466,6 +16580,18 @@
     "/v2/lexicon/studio/estimate": {
       "post": {
         "operationId": "studio_estimate_v2_lexicon_studio_estimate_post",
+        "parameters": [
+          {
+            "description": "Select the documented request and response names. Omit only for legacy clients.",
+            "in": "header",
+            "name": "X-TSZ-Meaning",
+            "required": true,
+            "schema": {
+              "const": "v1",
+              "type": "string"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {

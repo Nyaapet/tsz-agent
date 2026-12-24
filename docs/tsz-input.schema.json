@@ -299,6 +299,11 @@
           "title": "Form Id",
           "type": "string"
         },
+        "meaning_id": {
+          "format": "uuid",
+          "title": "Meaning Id",
+          "type": "string"
+        },
         "pos_id": {
           "format": "uuid",
           "title": "Pos Id",
@@ -308,18 +313,13 @@
           "format": "uuid",
           "title": "Publication Id",
           "type": "string"
-        },
-        "sense_id": {
-          "format": "uuid",
-          "title": "Sense Id",
-          "type": "string"
         }
       },
       "required": [
         "entry_id",
         "publication_id",
         "pos_id",
-        "sense_id",
+        "meaning_id",
         "definition_id",
         "form_id"
       ],

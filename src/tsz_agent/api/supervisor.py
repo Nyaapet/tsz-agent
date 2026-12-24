@@ -6,6 +6,7 @@ from typing import Annotated, Any, Literal
 from fastapi import APIRouter, Header, Request, Response
 from fastapi.responses import StreamingResponse
 
+from tsz_agent import meaning
 from tsz_agent.config import Settings
 from tsz_agent.schemas import ProblemDetails
 from tsz_agent.storage import Conflict, Store
@@ -23,6 +24,7 @@ from tsz_agent.supervisor import (
 )
 from tsz_agent.supervisor.runtime import STUDIO_TEXT_LIMIT, AdmissionLimit
 
+from .meaning import MeaningRoute
 from .problems import Problem
 
 SECTION_CANDIDATES_HEADER = "x-tsz-next-section-candidates"
@@ -78,7 +80,7 @@ async def watch_disconnect(request: Request) -> AsyncIterator[asyncio.Event]:
 
 
 def build_router(settings: Settings, store: Store) -> APIRouter:
-    router = APIRouter(prefix="/v2")
+    router = APIRouter(prefix="/v2", route_class=MeaningRoute)
 
     def enabled() -> bool:
         return settings.supervisor_enabled and bool(settings.deepseek_api_key)
@@ -97,18 +99,19 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
             "pre_a1_v1": active,
         }
 
-    async def check_studio_size(request: Request, body: studio.StudioChat) -> None:
+    async def prepare_studio(request: Request, body: studio.StudioChat) -> None:
         # FastAPI has cached the raw body. Count actual bytes, including JSON whitespace
         # and escapes. Validated data URLs are ASCII and have their own decoded limit.
         text_bytes = len(await request.body()) - sum(len(image.data_url) for image in body.images)
         if text_bytes > STUDIO_TEXT_LIMIT:
             raise Problem(422, "context_limit")
+        body._meaning_v1 = request.headers.get(meaning.HEADER) == meaning.VERSION
 
     @router.post("/lexicon/studio/estimate")
     async def studio_estimate(
         request: Request, body: studio.StudioChat
     ) -> studio_context.StudioEstimate:
-        await check_studio_size(request, body)
+        await prepare_studio(request, body)
         return await studio.estimate(body)
 
     @router.post("/lexicon/studio/receipt")
@@ -130,7 +133,7 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
         },
     )
     async def studio_chat(request: Request, body: studio.StudioChat) -> StreamingResponse:
-        await check_studio_size(request, body)
+        await prepare_studio(request, body)
         try:
             stream = await studio.start(store, settings, body)
         except AdmissionLimit as exc:

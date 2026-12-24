@@ -8,6 +8,7 @@ from typing import Any
 
 import httpx
 
+from tsz_agent import meaning
 from tsz_agent.capabilities.vocabulary_mcq.workflow import execute
 from tsz_agent.chatgpt_auth import drain_token_tasks
 from tsz_agent.clients.tsz import TaskError, TszClient
@@ -153,6 +154,8 @@ async def main() -> None:
             follow_redirects=False,
             trust_env=False,
         ) as http:
+            if settings.tsz_meaning_version:
+                http.headers[meaning.HEADER] = settings.tsz_meaning_version
             while not stopping.is_set():
                 try:
                     worked = await run_once(settings, store, TszClient(http))

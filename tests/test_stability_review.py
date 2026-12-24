@@ -317,7 +317,7 @@ async def respond(request):
     return httpx.Response(200, json={"access_token": "signal-new-access", "refresh_token": "signal-new-refresh", "token_type": "Bearer", "expires_in": 3600})
 
 auth.http_client = lambda: httpx.AsyncClient(transport=httpx.MockTransport(respond))
-worker.Settings = lambda: SimpleNamespace(deepseek_api_key=None, chatgpt_enabled=True, database_url=SecretStr("synthetic-unused"), tsz_base_url="http://tsz.test", tsz_service_token=SecretStr("synthetic-service-token"))
+worker.Settings = lambda: SimpleNamespace(deepseek_api_key=None, chatgpt_enabled=True, database_url=SecretStr("synthetic-unused"), tsz_base_url="http://tsz.test", tsz_service_token=SecretStr("synthetic-service-token"), tsz_meaning_version=None)
 
 class RuntimeStore:
     async def ready(self):
