@@ -12,6 +12,7 @@ class Settings(BaseSettings):
     api_token: SecretStr
     tsz_base_url: AnyHttpUrl
     tsz_service_token: SecretStr
+    tsz_meaning_version: Literal["v1"] | None = None
     deepseek_api_key: SecretStr | None = Field(default=None, validation_alias="DEEPSEEK_API_KEY")
     supervisor_enabled: bool = False
     multiselect_review_enabled: bool = False

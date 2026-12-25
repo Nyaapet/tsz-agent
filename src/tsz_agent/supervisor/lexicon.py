@@ -119,7 +119,7 @@ class Scope(Strict):
     example_options: ExampleOptions | SkipJsonSchema[None] = Field(
         default_factory=lambda: None,
         exclude_if=lambda options: options is None,
-        description="Only for standalone examples with exactly one sense and no input examples.",
+        description="Only for standalone examples with exactly one meaning and no input examples.",
     )
     example_sense_hints: list[ExampleSenseHint] = Field(
         default_factory=list, max_length=50, exclude_if=lambda hints: not hints

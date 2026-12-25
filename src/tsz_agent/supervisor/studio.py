@@ -192,6 +192,7 @@ class StudioImage(Strict):
 
 
 class StudioChat(Strict):
+    _meaning_v1: bool = PrivateAttr(default=False)
     request_id: UUID
     actor_id: UUID
     question: str = Field(min_length=1, max_length=4000, pattern=r"\S")
@@ -331,6 +332,13 @@ def _pack(
     body: StudioChat, json_mode: bool, *, details: bool = False
 ) -> tuple[str, studio_context.PackedContext]:
     instruction = INSTRUCTION + (GRADED_PREVIEW if body.graded else TASKS[body.mode])
+    if body._meaning_v1:
+        # Only our fixed system template. User rules, continuations and model deltas stay verbatim.
+        instruction = (
+            instruction.replace("指 sense", "指 meaning")
+            .replace('"senses":', '"meanings":')
+            .replace("的 senses 元素", "的 meanings 元素")
+        )
     # User data never goes into the system message. Serialize the shared prefix
     # explicitly, independent of the incoming JSON order or model field order.
     data = body.model_dump(include={"references", "history"})

@@ -102,6 +102,11 @@ async def test_only_addressed_form_is_consulted_and_replay_does_not_bill_twice(
         "sources": [SOURCE],
     }
     assert (await client.post(PATH, json=body)).json() == response.json()
+    current = deepcopy(body)
+    scope = current["generation"]["scope"]
+    scope["meanings"] = scope.pop("senses")
+    replay = await client.post(PATH, json=current, headers={"X-TSZ-Meaning": "v1"})
+    assert replay.json() == response.json()
     conflict = await client.post(PATH, json={**body, "question": "换个问题"})
     assert conflict.status_code == 409 and conflict.json()["code"] == "run_scope_changed"
     assert len(calls) == 1 and "tools" not in calls[0]

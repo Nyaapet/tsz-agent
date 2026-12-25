@@ -8,6 +8,10 @@ Rust 配置 `VOCABULARY_AGENT_URL` 与 `VOCABULARY_AGENT_TOKEN`，后者对应 A
 
 Agent 的契约以 [OpenAPI](openapi.json) 和实际 Pydantic 模型为准。请求、响应使用 snake_case，有严格校验的模型拒绝未知字段。新增字段和枚举须按实际 Rust 消费者检查新旧组合。Rust 服务端契约以对应版本的 OpenAPI 和实现为准。
 
+词义协议使用 `X-TSZ-Meaning: v1`，服务回显该头并按它区分缓存。OpenAPI 展示新版契约。未携带该头的旧客户端沿用原请求和响应格式。版本未知、重复传头、新旧字段混用或字段与版本不符均返回 422。先升级 Agent，再启用新 Rust。回退时先停用新版调用，禁止改用另一版本自动重试写请求。
+
+板块名、生成步骤和候选列表用 `meanings`，分组、释义、译词、关系、地区用法与例句候选用 `meaning` 表示从零开始的索引。词形和例句追问的 `generation.scope` 遵循同一约定。存储、指纹、来源定位符和幂等键不变。已保存的任务和候选按本次请求头返回，词典原文、历史对话和模型增量原样保留。
+
 服务接口的业务错误使用 `application/problem+json`，调用方按稳定的 `code` 分支。HTTP 响应带 `x-request-id`，旧命题跨服务还用 `external_request_id` 关联。非预期异常仅记录异常类型，并返回脱敏错误响应。流式助手在已开始响应后由事件协议报告错误。
 
 ## 智能词库与助手
@@ -42,7 +46,7 @@ Rust 校验编辑权限后添加当前管理员的 `actor_id`，用服务凭据�
 
 只有显式传入 `context_report=true` 时，成功启动的 NDJSON 流首行返回一次上下文估计，例如 `{"type":"context","input_tokens":943719,"sent_tokens":703805,"compressed":true}`。两个计数分别表示压缩前、实际送出的预计输入量。未压缩时两者相等。该选项不改变请求身份，重复请求仍只派发一次。旧客户端不传该字段，保留原有事件序列。
 
-`graded=true` 仅用于 `preview`。首次生成请求 JSON 对象，包含 `word`、`groups` 和待人工复核的字符串数组 `pending`。每个区间有唯一 `id`、英文词性全称 `pos`、中英文标题 `zh` 和 `en`、词义数组 `senses`，可选区间专属的 `pending`。每个词义有 `id`、`kind`（`core` 或 `derived`）、`zh`、`level`、`definitions` 和 `examples`。每区至少一个核心义。每义的 `definitions` 分别用 `A1`、`A2`、`B1`、`B2`、`C1` 和 `C2` 六个键为同一含义编写英文释义，禁用目标词及其屈折形式。每义至少一条例句，包含 `id`、指向所属词义 ID 的 `ref`、中文场景 `scene`、`level`、含目标词或词形的 `en` 和译文 `zh`。词义和例句的 `level` 分别从六档中估计教学难度。所有 ID 全文唯一。Agent 原样转发增量，后台拼接后解析、检查、统计并展示。传输成功不代表分级和语义已通过审核。
+`graded=true` 仅用于 `preview`。首次生成请求 JSON 对象，包含 `word`、`groups` 和待人工复核的字符串数组 `pending`。每个区间有唯一 `id`、英文词性全称 `pos`、中英文标题 `zh` 和 `en`、词义数组 `meanings`，可选区间专属的 `pending`。每个词义有 `id`、`kind`（`core` 或 `derived`）、`zh`、`level`、`definitions` 和 `examples`。每区至少一个核心义。每义的 `definitions` 分别用 `A1`、`A2`、`B1`、`B2`、`C1` 和 `C2` 六个键为同一含义编写英文释义，禁用目标词及其屈折形式。每义至少一条例句，包含 `id`、指向所属词义 ID 的 `ref`、中文场景 `scene`、`level`、含目标词或词形的 `en` 和译文 `zh`。词义和例句的 `level` 分别从六档中估计教学难度。所有 ID 全文唯一。Agent 原样转发增量，后台拼接后解析、检查、统计并展示。传输成功不代表分级和语义已通过审核。
 
 响应为 `application/x-ndjson`。每个 `{"type":"delta","text":"内容"}` 只追加正文，收到 `{"type":"done"}` 才表示本次输出完整。收到 `{"type":"error","code":"output_limit"}` 等失败事件、断流或取消时保留未完成状态，不自动重发。用户显式续写时，以新的 `request_id` 发送已显示的原样前缀 `continuation`，保留首尾空白，非空且最多 32000 字符。模型只补尾部，分级预览的尾部不单独强制 JSON 对象格式。问答、模板、预览每轮输出最多 32000 字符，前缀另计。
 
@@ -76,7 +80,7 @@ Rust 用服务凭据和 `x-tsz-next-section-candidates: v1`、`x-tsz-next-shared
 
 整词候选同时适用于英美时，`pattern` 和 `english` 对应 `scope.target`，`other_pattern` 和 `other_english` 对应另一英语地区。两侧写法相同时也可明确返回相同内容。释义候选的可选 `grammar` 指向同一 run 中 `proposals.grammar` 的零基索引，候选的基本词性必须与当前词义匹配。拿不准的地区内容或关联可以省略。Rust 根据请求中的 `grammar_sub_pos` 再验证细分词性并补写草稿。
 
-直连调用在首次 HTTP 写入前重查断连。已证实未发送的尝试结零；代理 `502`、只带空 `choices` 或空 `usage` 的 `200` 等未提供可信完成回执或有效用量的响应不构成执行终态，保留未知用量。已经取得的结果在原请求、运行或尝试下结算和重放，连接关闭或客户端超时不会触发新模型调用。扩展账本读取会有界补结算已落库的生成回执，即使编辑者已变更草稿、Rust 不再重放原运行。已知的晚到用量仍按原调用结算，即使运行此前已终止；这不会重开步骤。若只确认输入或输出一项，则账本独立保留该计数，完整用量标记和费用仍待确认。该补结算不会调用模型或写入 Rust 草稿。直连翻译的 `scope.example_sense_hints` 可省略；填写时是已有 `examples` 的零基索引到零基 `senses` 索引的映射，结构为 `[{"example": 0, "senses": [0]}]`。翻译按实际输入字节数、单批最多 24 条和输出空间估计分批，派发第一批前检查整个翻译板块的剩余运行预算。每批使用局部索引，最终回执还原为已有例句、新生成例句拼接后的原索引；未覆盖全部例句时不交付部分结果。新 Rust 发送提示前须先发布能识别该字段的 Agent；既有保存请求仍原样重放。
+直连调用在首次 HTTP 写入前重查断连。已证实未发送的尝试结零；代理 `502`、只带空 `choices` 或空 `usage` 的 `200` 等未提供可信完成回执或有效用量的响应不构成执行终态，保留未知用量。已经取得的结果在原请求、运行或尝试下结算和重放，连接关闭或客户端超时不会触发新模型调用。扩展账本读取会有界补结算已落库的生成回执，即使编辑者已变更草稿、Rust 不再重放原运行。已知的晚到用量仍按原调用结算，即使运行此前已终止；这不会重开步骤。若只确认输入或输出一项，则账本独立保留该计数，完整用量标记和费用仍待确认。该补结算不会调用模型或写入 Rust 草稿。直连翻译的 `scope.example_meaning_hints` 可省略；填写时是已有 `examples` 的零基索引到零基 `meanings` 索引的映射，结构为 `[{"example": 0, "meanings": [0]}]`。翻译按实际输入字节数、单批最多 24 条和输出空间估计分批，派发第一批前检查整个翻译板块的剩余运行预算。每批使用局部索引，最终回执还原为已有例句、新生成例句拼接后的原索引；未覆盖全部例句时不交付部分结果。新 Rust 发送提示前须先发布能识别该字段的 Agent；既有保存请求仍原样重放。
 
 例句语义复核使用 `POST /v2/lexicon/entry-assistant/direct/review-examples-v2`，必传 `X-TSZ-Entry-Assistant-Profile: deepseek-api-v1` 和 `X-TSZ-Review-Batch`。批次键为 UTF-8 编码后对 `tsz-example-review-batch-v2`、profile、有序 `review_key` 以换行连接所得的 SHA-256 小写 hex。每项携带 `review_key` 与 `content`；键绑定实际模型输入，不随重新组批变化。Agent 仅向供应商发送新领取的项，成功回显 profile、批次键和逐项状态。可证明未发送的项，或实际模型匹配且可信完成回执明确报告输入、输出用量均为零而无有效判定的项，可在明确编辑动作后提供 `recover`（`review_key`、`attempt_id`）恢复一次；未知不重发。旧路由返回不可用。Rust 验证当前 `content_version` 后逐项写回。只读 `POST /v2/lexicon/entry-assistant/direct/review-status-v2` 接受 `keys`（最多 256 项）和相同 profile/测试范围，不预留、不迁移也不派发；只返回已有记录及其 `recoverable` 标记。扩展费用账本读取时按固定锁序有界结清已过期且始终未进入派发的预留，结算为零，并补做已落库的结算。没有新证据的已派发尝试仍保留未知，账本读取不触发供应商请求。Rust 轮询用它获取最新诊断，普通复核用它排除终态、未知和仍在派发的项。若返回 `dispatching` 且原因为 `example_review_settlement_pending`，表示只剩已落库结算意图待处理。普通预检可携带同一项重新提交，Agent 先从原尝试结算，不为该项重新调用供应商。明确连接失败属于未发送，网络已发送但结果缺失仍属于未知。测试批次请求由 Rust 转发 `X-TSZ-Test-Run`；批次/项记录按该标识查验，用 `item_keys` 核对包括已复用项的全部批次引用，再以精确尝试 ID 定位账本。不得按词头、时间窗或共享键清理。新数据库版本对保留了复核证据的库拒绝降级。
 
@@ -116,9 +120,9 @@ Rust 后台任务使用服务凭据调用 `POST /v2/learning/multiselect/expand`
 | `POST /candidates/search` | `CandidateSearch` → `CandidatePage`；每次最多 40 项 |
 | `POST /entries/batch-get` | `EntriesRequest` → `CandidatePage`；按引用独立复核，不截断结果 |
 
-这三条旧回调的输入与响应由 [Agent 来源校验 schema](tsz-input.schema.json) 中的 `$defs` 描述。对应 Rust 版本的 OpenAPI 和实现是服务端契约依据。正确答案必须根据目标词义的基本词形绑定和 `BrE/AmE` 设置解析，不能直接使用可能含并列词形的词条展示名。
+这三条旧回调的输入与响应由 [Agent 来源校验 schema](tsz-input.schema.json) 中的 `$defs` 描述。该 schema 展示 `X-TSZ-Meaning: v1` 的来源字段。仅当旧命题回调服务明确支持该版本时，给 worker 配置 `TSZ_AGENT_TSZ_MEANING_VERSION=v1`。默认不配置，继续使用原协议。此选项不恢复已退役的 Rust 回调。对应 Rust 版本的 OpenAPI 和实现是服务端契约依据。正确答案必须根据目标词义的基本词形绑定和 `BrE/AmE` 设置解析，不能直接使用可能含并列词形的词条展示名。
 
-Candidate 含来源六个 ID、`content_fingerprint`、spelling、part_of_speech、level、definition、other_definitions、accepted_spellings、answer_profile、teaching_eligible。`definition_id` 属于 `sense_id`；`form_id` 必须绑定该词义且为 base。必须来自当前有效发布，禁止混入草稿、外部词典或验收条目。fingerprint 按确定的语义内容规范计算，不能用常量代替。
+Candidate 含来源六个 ID、`content_fingerprint`、spelling、part_of_speech、level、definition、other_definitions、accepted_spellings、answer_profile、teaching_eligible。`definition_id` 属于 `meaning_id`；`form_id` 必须绑定该词义且为 base。必须来自当前有效发布，禁止混入草稿、外部词典或验收条目。fingerprint 按确定的语义内容规范计算，不能用常量代替。
 
 `candidate_ref` 在同一委托内必须稳定且不能重绑。详情接口也允许复核已确认审核案例所引用的其他已发布词条，仍受本委托读取范围限制；原样回显候选引用。案例源已失效时返回 409/410，Agent 会丢弃该案例。可选案例返回 401/403 时，Agent 重新读取当前委托 context；仅当读取成功且与本次目标一致时跳过该案例。委托撤销、目标变化或复核网络故障仍终止/重试当前任务。
 
@@ -169,7 +173,7 @@ tsz-rust 在审核事务里记录专用待投递事件，并可靠重试。不�
 
 Agent 首批通过硬校验但模型返回 `insufficient_candidates` 时，仅在任务尚未补查且至少剩余两次模型调用额度时补查。请求排除首批所有返回引用；对跨批引用冲突仍拒绝。新候选优先与旧池组合，截到 40 项后重新核对来源；没有新增候选或合法项不足三个时不再次调用模型。两批仍不足就返回业务结果 `insufficient_candidates`。补查不增加总预算，SDK 结构修复和未知回执仍受账本约束。
 
-审核案例在数据库按 capability、part_of_speech、question_level、answer_profile 和 active 筛选；同 sense_id 优先，其他条件相同的案例按更新时间及 review_id 排序。检索最多 12 条、逐条复核来源并选最多 4 条。这样既避免无关新案例挤掉旧的精确案例，也限制失效案例导致的外部读取次数。12 条都失效时不再向后无限扫描，可无案例生成；网络故障与真实委托撤销仍按原规则重试或终止。`review_revision` 仅在同一 review_id 内表示新旧，不再用于不同审核记录之间的相关性排序。
+审核案例在数据库按 capability、part_of_speech、question_level、answer_profile 和 active 筛选；相同 `meaning_id` 优先，其他条件相同的案例按更新时间及 review_id 排序。检索最多 12 条、逐条复核来源并选最多 4 条。这样既避免无关新案例挤掉旧的精确案例，也限制失效案例导致的外部读取次数。12 条都失效时不再向后无限扫描，可无案例生成；网络故障与真实委托撤销仍按原规则重试或终止。`review_revision` 仅在同一 review_id 内表示新旧，不再用于不同审核记录之间的相关性排序。
 
 下表保留 2026-10-28 检索优化的本地验收。当时的 Agent 基线为 `ae73c0a`、Rust 基线为 `f026abe`，均含该任务改动。覆盖范围包括候选排序、二次检索、恢复、预算、档位隔离及审核撤销。模型使用受控响应。
 

@@ -335,6 +335,11 @@ async def test_entry_assistant_fixed_model_does_not_reuse_legacy_candidates(
             assert pinned.json()["steps"][0]["state"] == "failed"
         replay = await client.post(path, json=new_body.model_dump(mode="json"))
         assert replay.json() == pinned.json()
+        current = new_body.model_dump(mode="json")
+        current["scope"]["meanings"] = current["scope"].pop("senses")
+        negotiated = await client.post(path, headers={"X-TSZ-Meaning": "v1"}, json=current)
+        assert negotiated.headers["x-tsz-entry-assistant-profile"] == "deepseek-api-v1"
+        assert negotiated.json()["proposals"]["meanings"] == pinned.json()["proposals"]["senses"]
         incompatible = await client.post(
             "/v2/lexicon/advance", json=new_body.model_dump(mode="json")
         )

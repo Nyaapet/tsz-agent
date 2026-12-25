@@ -1159,3 +1159,21 @@ async def test_studio_suggestion_limits_follow_applied_rules(studio, rules):
     assert "/status 最多 8 个" in system["content"]
     assert ("/preview 最多 10 个" if rules else "/preview 只建议 1 个") in system["content"]
     assert json.loads(user["content"])["requirements"] == ["保留等级"]
+
+
+@pytest.mark.parametrize("options", [{"mode": "template"}, {"mode": "preview", "graded": True}])
+async def test_studio_negotiates_signature_without_rewriting_history_or_model_output(
+    studio, options
+):
+    client, provider = studio
+    provider.first = '{"senses":'
+    raw = '{"sense":"senses"}'
+    body = chat(**options, instructions=raw)
+    response = await client.post(PATH, json=body, headers={"X-TSZ-Meaning": "v1"})
+    assert response.status_code == 200
+    system, user = json.loads(provider.requests[0].content)["messages"]
+    instruction = system["content"]
+    entry, _ = json.JSONDecoder().raw_decode(instruction[instruction.index('{"word"') :])
+    assert "meanings" in entry["groups"][0] and "senses" not in entry["groups"][0]
+    assert json.loads(user["content"])["instructions"] == raw
+    assert "senses" in response.text

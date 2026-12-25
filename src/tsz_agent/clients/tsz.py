@@ -4,6 +4,7 @@ from uuid import UUID
 import httpx
 from pydantic import ValidationError
 
+from tsz_agent import meaning
 from tsz_agent.schemas import (
     Candidate,
     CandidatePage,
@@ -31,6 +32,11 @@ class TszClient:
         return f"/api/internal/agent/v1/requests/{request_id}/{suffix}"
 
     async def request(self, method: str, path: str, body: dict[str, Any] | None = None) -> Any:
+        current = self.http.headers.get(meaning.HEADER) == meaning.VERSION
+        if current and body:
+            meaning.rename(body.get("target_source"), "sense_id", "meaning_id")
+            for item in body.get("items", []):
+                meaning.rename(item["source"], "sense_id", "meaning_id")
         try:
             response = await self.http.request(method, path, json=body)
         except httpx.TransportError as exc:
@@ -46,7 +52,13 @@ class TszClient:
         try:
             if len(response.content) > 2_000_000:
                 raise TaskError("source_response_too_large")
-            return response.json()
+            value = response.json(object_pairs_hook=meaning.unique_object)
+            if current and isinstance(value, dict):
+                meaning.read_candidate(value.get("target"))
+                if isinstance(items := value.get("items"), list):
+                    for item in items:
+                        meaning.read_candidate(item)
+            return value
         except ValueError as exc:
             raise TaskError("source_contract_invalid") from exc
 
