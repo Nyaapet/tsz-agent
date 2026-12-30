@@ -302,6 +302,16 @@ async def evaluate(
             {"sentences": [[v[0], v[1], *pair] for v, pair in zip(options, filled, strict=True)]},
         )
     )
+    if trace:
+        # Do not let an unrelated peer rejection or a malformed witness
+        # conceal evidence that this very stem teaches the wrong meaning.
+        trace.readings = [independent.readings[ids.index(i)] for i in [0, *plan.choices]]
+        reading = trace.readings[0]
+        if contextual_conflict(masked[0], target[2], reading, body.excluded) or (
+            reading.strip() != target[2] and reading.strip() in labels
+        ):
+            trace.failed = [0]
+            return ["目标句独立读义冲突"]
     alternates = {target: body.excluded[:5]}
     if body.other_readings:
         if len(body.other_readings) != len(body.pool):
@@ -343,7 +353,6 @@ async def evaluate(
             )
         )
     if trace:
-        trace.readings = [independent.readings[ids.index(i)] for i in [0, *plan.choices]]
         for name, flags in [("fits", check.fits), ("role", check.role), ("aligned", check.aligned)]:
             trace.slot_flags[name] = "".join(flags[ids.index(i)] for i in [0, *plan.choices])
         map_pairs(trace, check.conflicts, ids)

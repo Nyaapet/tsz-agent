@@ -201,3 +201,17 @@ def test_collocation_boundaries_allow_neutral_examples():
     assert not obvious_cue("fortune", "They talked about his fortune.", labels)
     assert not obvious_cue("pop", "Do you like pop?", labels)
     assert not obvious_cue("pop", "They heard a pop nearby.", labels)
+
+
+@pytest.mark.parametrize("extra", ["taxi's seats", "taxi’s seats", "taxi-driver", "new-taxi"])
+def test_lingering_answer_is_not_visible_to_masked_review(extra):
+    from tsz_agent.supervisor.recognition_cascade import masked_payload
+    from tsz_agent.supervisor.recognition_plans import Plan
+    from tsz_agent.supervisor.recognition_stems import valid_target
+
+    body = Input.model_validate(payload())
+    frame = f"The driver opened the taxi and checked the {extra}."
+    plan = Plan(us_sentence=frame, gb_sentence=frame, choices=[1, 2, 3])
+    with pytest.raises(ValueError):
+        masked_payload(body, body.profile, plan, 0)
+    assert valid_target(body, (frame, frame))

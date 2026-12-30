@@ -37,6 +37,11 @@ def valid_target(body: Input, pair: Pair) -> str:
         if why:
             return why
         frame = _mask(text, word)
+        if any(
+            re.search(r"(?<!\w)" + re.escape(form) + r"(?!\w)", frame, re.I)
+            for form in {body.us, body.gb}
+        ):
+            return "遮词后仍出现答案"
         if cue := collocation_cue(word, frame):
             return cue
         if not compatible_slot(body.pos, frame, [word]):

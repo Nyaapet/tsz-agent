@@ -93,9 +93,7 @@ def masked_payload(
     pair = [_mask(plan.us_sentence, body.us), _mask(plan.gb_sentence, body.gb)]
     # A regional variant elsewhere in a stem could still reveal the target.
     for word in {body.us, body.gb}:
-        if any(
-            re.search(r"(?<![\w'’-])" + re.escape(word) + r"(?![\w'’-])", s, re.I) for s in pair
-        ):
+        if any(re.search(r"(?<!\w)" + re.escape(word) + r"(?!\w)", s, re.I) for s in pair):
             raise ValueError("遮词后仍出现答案")
     return {"masked_sentences": pair, "choices": [[j, t] for j, (_, t) in enumerate(options, 1)]}, [
         i for i, _ in options
@@ -266,6 +264,7 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
     last: Plan | None = None
     seen: set[frozenset[int]] = set()
     tiers: list[tuple[Literal["strict", "bonus"], Input]] = [("strict", strict), ("bonus", bonus)]
+    mask_attempts = 0
     for n, (path, policy) in enumerate(tiers):
         pool = [i for i in ranked if i in strict_pool] if n == 0 else ranked
         prev = audit.attempts[-1] if audit.attempts else None
@@ -306,13 +305,15 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
                 issues = ["独立读义命中另一选项，与原判冲突"]
                 terminal = True
             if not issues:
+                # An invalid or unreadable response can still be billable.
+                mask_attempts += 1
                 issues = await masked_test(store, settings, policy, profile, plan, n, step)
             step.teaching_group = teaching.bind_group(groups, step)
             if not issues and body.teaching:
                 # Allow one independent decision only. If both tiers needed a
                 # mask and the regional recheck used the reserve, hold for review.
                 terminal = True
-                if prev and prev.cue and (profile.role_only or audit.locale_recheck):
+                if mask_attempts > 1 and (profile.role_only or audit.locale_recheck):
                     issues = ["调用额度已满，独立盲答待复核"]
                 else:
                     issues = await teaching.confirm(store, settings, body, profile, plan, step)
@@ -329,7 +330,7 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
         if (
             terminal
             or step.cue == "rule"
-            or issues[0] in {"目标义项原判不确定", "语境与用法或地区不符"}
+            or issues[0] in {"目标义项原判不确定", "语境与用法或地区不符", "目标句独立读义冲突"}
         ):
             break
     if last:
