@@ -14,6 +14,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
     cast,
     func,
@@ -120,6 +121,16 @@ class FeedbackEvent(Base):
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
     received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     __table_args__ = (UniqueConstraint("review_id", "review_revision"),)
+
+
+class RecognitionCall(Base):
+    __tablename__ = "agent_recognition_calls"
+    request_id: Mapped[UUID] = mapped_column(PGUUID, primary_key=True)
+    phase: Mapped[str] = mapped_column(Text, primary_key=True)
+    fingerprint: Mapped[str] = mapped_column(Text)
+    call_id: Mapped[UUID] = mapped_column(PGUUID, unique=True)
+    result: Mapped[dict[str, Any] | None] = mapped_column(JSONB(none_as_null=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
 class ModelCall(Base):
@@ -274,7 +285,7 @@ class Store:
             # Readiness requires the schema, not only a live database socket.
             await session.execute(select(Run).limit(1))
             revision = await session.scalar(text("SELECT version_num FROM alembic_version"))
-            if revision != "0013_model_sources":
+            if revision != "0014_recognition":
                 raise RuntimeError("unsupported_database_revision")
             await session.execute(text("SELECT 1 FROM agent_supervisor_runs LIMIT 1"))
             await session.execute(text("SELECT 1 FROM agent_lexicon_candidates LIMIT 1"))

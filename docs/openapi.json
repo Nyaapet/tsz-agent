@@ -30,6 +30,116 @@
         "title": "AllowedPos",
         "type": "object"
       },
+      "Anchor": {
+        "additionalProperties": false,
+        "properties": {
+          "gb_sentence": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Gb Sentence",
+            "type": "string"
+          },
+          "previous": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Previous",
+            "type": "array"
+          },
+          "us_sentence": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Us Sentence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "us_sentence",
+          "gb_sentence",
+          "previous"
+        ],
+        "title": "Anchor",
+        "type": "object"
+      },
+      "Assessment": {
+        "additionalProperties": false,
+        "properties": {
+          "attempts": {
+            "items": {
+              "$ref": "#/components/schemas/Attempt"
+            },
+            "title": "Attempts",
+            "type": "array"
+          },
+          "dimension": {
+            "default": "",
+            "title": "Dimension",
+            "type": "string"
+          },
+          "eligible": {
+            "default": 0,
+            "title": "Eligible",
+            "type": "integer"
+          },
+          "locale_recheck": {
+            "default": false,
+            "title": "Locale Recheck",
+            "type": "boolean"
+          },
+          "rejected": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Rejected",
+            "type": "array"
+          },
+          "role_recheck": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Role Recheck",
+            "type": "array"
+          },
+          "route": {
+            "default": "held",
+            "enum": [
+              "strict",
+              "bonus",
+              "held"
+            ],
+            "title": "Route",
+            "type": "string"
+          },
+          "screened": {
+            "default": 0,
+            "title": "Screened",
+            "type": "integer"
+          },
+          "stem": {
+            "default": "none",
+            "title": "Stem",
+            "type": "string"
+          },
+          "strict_candidates": {
+            "default": 0,
+            "title": "Strict Candidates",
+            "type": "integer"
+          },
+          "substitution_bonus": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Substitution Bonus",
+            "type": "array"
+          }
+        },
+        "title": "Assessment",
+        "type": "object"
+      },
       "AssistantMessage": {
         "additionalProperties": false,
         "properties": {
@@ -210,6 +320,117 @@
           "arguments"
         ],
         "title": "AssistantToolCall",
+        "type": "object"
+      },
+      "Attempt": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Choices",
+            "type": "array"
+          },
+          "confirmed_label": {
+            "default": "",
+            "title": "Confirmed Label",
+            "type": "string"
+          },
+          "conflicts": {
+            "items": {
+              "items": {
+                "type": "integer"
+              },
+              "type": "array"
+            },
+            "title": "Conflicts",
+            "type": "array"
+          },
+          "cue": {
+            "default": "",
+            "title": "Cue",
+            "type": "string"
+          },
+          "cue_reason": {
+            "default": "",
+            "title": "Cue Reason",
+            "type": "string"
+          },
+          "failed": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Failed",
+            "type": "array"
+          },
+          "links": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Links",
+            "type": "object"
+          },
+          "mask_possible": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Mask Possible",
+            "type": "array"
+          },
+          "path": {
+            "anyOf": [
+              {
+                "enum": [
+                  "strict",
+                  "bonus"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Path"
+          },
+          "readings": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Readings",
+            "type": "array"
+          },
+          "reasons": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Reasons",
+            "type": "array"
+          },
+          "retained": {
+            "items": {
+              "type": "integer"
+            },
+            "title": "Retained",
+            "type": "array"
+          },
+          "slot_flags": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "title": "Slot Flags",
+            "type": "object"
+          },
+          "teaching_group": {
+            "default": "",
+            "title": "Teaching Group",
+            "type": "string"
+          }
+        },
+        "required": [
+          "choices"
+        ],
+        "title": "Attempt",
         "type": "object"
       },
       "Candidate": {
@@ -1214,7 +1435,7 @@
             "$ref": "#/components/schemas/ExampleCurrent"
           },
           "generation": {
-            "$ref": "#/components/schemas/Input"
+            "$ref": "#/components/schemas/tsz_agent__supervisor__lexicon__Input"
           },
           "history": {
             "items": {
@@ -1670,7 +1891,7 @@
             "$ref": "#/components/schemas/CandidateForm"
           },
           "generation": {
-            "$ref": "#/components/schemas/Input"
+            "$ref": "#/components/schemas/tsz_agent__supervisor__lexicon__Input"
           },
           "history": {
             "items": {
@@ -2074,26 +2295,140 @@
         "title": "Group",
         "type": "object"
       },
-      "Input": {
+      "GroupInput": {
         "additionalProperties": false,
         "properties": {
-          "materials": {
+          "level": {
+            "enum": [
+              "Pre-A1",
+              "A1",
+              "A2",
+              "B1",
+              "B2",
+              "C1",
+              "C2"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "pos": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Pos",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "targets": {
             "items": {
-              "$ref": "#/components/schemas/Material"
+              "maximum": 44.0,
+              "minimum": 1.0,
+              "type": "integer"
             },
-            "maxItems": 12,
-            "title": "Materials",
+            "maxItems": 8,
+            "minItems": 2,
+            "title": "Targets",
             "type": "array"
           },
-          "scope": {
-            "$ref": "#/components/schemas/Scope"
+          "terms": {
+            "items": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 44,
+            "minItems": 4,
+            "title": "Terms",
+            "type": "array"
+          },
+          "topic": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Topic",
+            "type": "string"
           }
         },
         "required": [
-          "scope",
-          "materials"
+          "request_id",
+          "level",
+          "pos",
+          "topic",
+          "terms",
+          "targets"
         ],
-        "title": "Input",
+        "title": "GroupInput",
+        "type": "object"
+      },
+      "History": {
+        "additionalProperties": false,
+        "properties": {
+          "gb_sentence": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Gb Sentence",
+            "type": "string"
+          },
+          "labels": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Labels",
+            "type": "array"
+          },
+          "previous": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Previous",
+            "type": "array"
+          },
+          "reframe": {
+            "default": false,
+            "title": "Reframe",
+            "type": "boolean"
+          },
+          "us_sentence": {
+            "maxLength": 160,
+            "minLength": 1,
+            "title": "Us Sentence",
+            "type": "string"
+          }
+        },
+        "required": [
+          "us_sentence",
+          "gb_sentence",
+          "previous",
+          "labels"
+        ],
+        "title": "History",
         "type": "object"
       },
       "ItemResult": {
@@ -3555,6 +3890,219 @@
         "title": "MultiselectVerdict",
         "type": "object"
       },
+      "PeerEvidence": {
+        "additionalProperties": false,
+        "properties": {
+          "english": {
+            "items": {
+              "maxLength": 250,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 2,
+            "title": "English",
+            "type": "array"
+          },
+          "glosses": {
+            "items": {
+              "maxLength": 250,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "title": "Glosses",
+            "type": "array"
+          }
+        },
+        "required": [
+          "glosses",
+          "english"
+        ],
+        "title": "PeerEvidence",
+        "type": "object"
+      },
+      "Profile": {
+        "additionalProperties": false,
+        "properties": {
+          "avoid": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "title": "Avoid",
+            "type": "array"
+          },
+          "independent": {
+            "title": "Independent",
+            "type": "boolean"
+          },
+          "neighbors": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 24,
+            "title": "Neighbors",
+            "type": "array"
+          },
+          "requires_human_review": {
+            "const": true,
+            "default": true,
+            "title": "Requires Human Review",
+            "type": "boolean"
+          },
+          "role_only": {
+            "default": false,
+            "title": "Role Only",
+            "type": "boolean"
+          },
+          "short_definition": {
+            "maxLength": 12,
+            "title": "Short Definition",
+            "type": "string"
+          },
+          "topic": {
+            "maxLength": 48,
+            "title": "Topic",
+            "type": "string"
+          }
+        },
+        "required": [
+          "short_definition",
+          "topic",
+          "neighbors",
+          "avoid",
+          "independent"
+        ],
+        "title": "Profile",
+        "type": "object"
+      },
+      "ProfileInput": {
+        "additionalProperties": false,
+        "properties": {
+          "definitions": {
+            "items": {
+              "maxLength": 5000,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Definitions",
+            "type": "array"
+          },
+          "english": {
+            "items": {
+              "maxLength": 5000,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "English",
+            "type": "array"
+          },
+          "equivalents": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Equivalents",
+            "type": "array"
+          },
+          "examples": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "maxLength": 5000,
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 6,
+            "title": "Examples",
+            "type": "array"
+          },
+          "excluded": {
+            "items": {
+              "maxLength": 5000,
+              "type": "string"
+            },
+            "maxItems": 300,
+            "title": "Excluded",
+            "type": "array"
+          },
+          "gb": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Gb",
+            "type": "string"
+          },
+          "level": {
+            "enum": [
+              "Pre-A1",
+              "A1",
+              "A2",
+              "B1",
+              "B2",
+              "C1",
+              "C2"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "pos": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Pos",
+            "type": "string"
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "syntax": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Syntax"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "us": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Us",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "us",
+          "gb",
+          "pos",
+          "level",
+          "definitions",
+          "english",
+          "equivalents",
+          "excluded",
+          "examples"
+        ],
+        "title": "ProfileInput",
+        "type": "object"
+      },
       "Proposals": {
         "additionalProperties": false,
         "properties": {
@@ -3724,6 +4272,107 @@
           "score"
         ],
         "title": "Relation",
+        "type": "object"
+      },
+      "Result": {
+        "additionalProperties": false,
+        "properties": {
+          "assessment": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Assessment"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "category": {
+            "maxLength": 100,
+            "title": "Category",
+            "type": "string"
+          },
+          "choices": {
+            "items": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "title": "Choices",
+            "type": "array"
+          },
+          "common_text": {
+            "title": "Common Text",
+            "type": "boolean"
+          },
+          "gb_sentence": {
+            "maxLength": 160,
+            "title": "Gb Sentence",
+            "type": "string"
+          },
+          "requires_human_review": {
+            "const": true,
+            "default": true,
+            "title": "Requires Human Review",
+            "type": "boolean"
+          },
+          "short_definition": {
+            "maxLength": 12,
+            "title": "Short Definition",
+            "type": "string"
+          },
+          "us_sentence": {
+            "maxLength": 160,
+            "title": "Us Sentence",
+            "type": "string"
+          },
+          "warnings": {
+            "items": {
+              "maxLength": 180,
+              "type": "string"
+            },
+            "maxItems": 10,
+            "title": "Warnings",
+            "type": "array"
+          }
+        },
+        "required": [
+          "category",
+          "short_definition",
+          "us_sentence",
+          "gb_sentence",
+          "common_text",
+          "choices",
+          "warnings"
+        ],
+        "title": "Result",
+        "type": "object"
+      },
+      "ReusableFrame": {
+        "additionalProperties": false,
+        "properties": {
+          "choices": {
+            "items": {
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 3,
+            "minItems": 3,
+            "title": "Choices",
+            "type": "array"
+          },
+          "frame": {
+            "maxLength": 160,
+            "minLength": 5,
+            "title": "Frame",
+            "type": "string"
+          }
+        },
+        "required": [
+          "choices",
+          "frame"
+        ],
+        "title": "ReusableFrame",
         "type": "object"
       },
       "ReviewEvent": {
@@ -4365,6 +5014,58 @@
         "title": "SemanticReview",
         "type": "object"
       },
+      "SharedPlan": {
+        "additionalProperties": false,
+        "properties": {
+          "frame": {
+            "maxLength": 160,
+            "minLength": 5,
+            "title": "Frame",
+            "type": "string"
+          },
+          "members": {
+            "items": {
+              "maximum": 44.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 12,
+            "minItems": 4,
+            "title": "Members",
+            "type": "array"
+          }
+        },
+        "required": [
+          "frame",
+          "members"
+        ],
+        "title": "SharedPlan",
+        "type": "object"
+      },
+      "SharedPlans": {
+        "additionalProperties": false,
+        "properties": {
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/SharedPlan"
+            },
+            "maxItems": 10,
+            "title": "Plans",
+            "type": "array"
+          },
+          "requires_human_review": {
+            "const": true,
+            "default": true,
+            "title": "Requires Human Review",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "plans"
+        ],
+        "title": "SharedPlans",
+        "type": "object"
+      },
       "SourceRef": {
         "additionalProperties": false,
         "properties": {
@@ -4812,6 +5513,84 @@
         "title": "StudioReference",
         "type": "object"
       },
+      "Syntax": {
+        "additionalProperties": false,
+        "properties": {
+          "frames": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 6,
+            "title": "Frames",
+            "type": "array"
+          },
+          "sub_pos": {
+            "maxLength": 100,
+            "title": "Sub Pos",
+            "type": "string"
+          }
+        },
+        "required": [
+          "sub_pos",
+          "frames"
+        ],
+        "title": "Syntax",
+        "type": "object"
+      },
+      "Teaching": {
+        "additionalProperties": false,
+        "properties": {
+          "groups": {
+            "items": {
+              "$ref": "#/components/schemas/TeachingGroup"
+            },
+            "maxItems": 32,
+            "title": "Groups",
+            "type": "array"
+          },
+          "version": {
+            "const": 1,
+            "title": "Version",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "version",
+          "groups"
+        ],
+        "title": "Teaching",
+        "type": "object"
+      },
+      "TeachingGroup": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Name",
+            "type": "string"
+          },
+          "peers": {
+            "items": {
+              "maximum": 48.0,
+              "minimum": 1.0,
+              "type": "integer"
+            },
+            "maxItems": 48,
+            "minItems": 2,
+            "title": "Peers",
+            "type": "array"
+          }
+        },
+        "required": [
+          "name",
+          "peers"
+        ],
+        "title": "TeachingGroup",
+        "type": "object"
+      },
       "Translation": {
         "additionalProperties": false,
         "properties": {
@@ -5044,6 +5823,294 @@
           "suitable_count"
         ],
         "title": "WordlistRankResult",
+        "type": "object"
+      },
+      "tsz_agent__supervisor__lexicon__Input": {
+        "additionalProperties": false,
+        "properties": {
+          "materials": {
+            "items": {
+              "$ref": "#/components/schemas/Material"
+            },
+            "maxItems": 12,
+            "title": "Materials",
+            "type": "array"
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Scope"
+          }
+        },
+        "required": [
+          "scope",
+          "materials"
+        ],
+        "title": "Input",
+        "type": "object"
+      },
+      "tsz_agent__supervisor__recognition__Input": {
+        "additionalProperties": false,
+        "properties": {
+          "anchor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "categories": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 256,
+            "minItems": 1,
+            "title": "Categories",
+            "type": "array"
+          },
+          "definitions": {
+            "items": {
+              "maxLength": 5000,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Definitions",
+            "type": "array"
+          },
+          "english": {
+            "items": {
+              "maxLength": 5000,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "English",
+            "type": "array"
+          },
+          "equivalents": {
+            "items": {
+              "maxLength": 200,
+              "minLength": 1,
+              "type": "string"
+            },
+            "maxItems": 100,
+            "title": "Equivalents",
+            "type": "array"
+          },
+          "examples": {
+            "items": {
+              "maxItems": 2,
+              "minItems": 2,
+              "prefixItems": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "maxLength": 5000,
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 6,
+            "title": "Examples",
+            "type": "array"
+          },
+          "excluded": {
+            "items": {
+              "maxLength": 5000,
+              "type": "string"
+            },
+            "maxItems": 300,
+            "title": "Excluded",
+            "type": "array"
+          },
+          "gb": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Gb",
+            "type": "string"
+          },
+          "history": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/History"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "level": {
+            "enum": [
+              "Pre-A1",
+              "A1",
+              "A2",
+              "B1",
+              "B2",
+              "C1",
+              "C2"
+            ],
+            "title": "Level",
+            "type": "string"
+          },
+          "original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Anchor"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "other_readings": {
+            "items": {
+              "items": {
+                "maxLength": 200,
+                "minLength": 1,
+                "type": "string"
+              },
+              "maxItems": 5,
+              "type": "array"
+            },
+            "maxItems": 48,
+            "title": "Other Readings",
+            "type": "array"
+          },
+          "patterns": {
+            "items": {
+              "$ref": "#/components/schemas/ReusableFrame"
+            },
+            "maxItems": 4,
+            "title": "Patterns",
+            "type": "array"
+          },
+          "peer_evidence": {
+            "items": {
+              "$ref": "#/components/schemas/PeerEvidence"
+            },
+            "maxItems": 48,
+            "title": "Peer Evidence",
+            "type": "array"
+          },
+          "pool": {
+            "items": {
+              "maxItems": 3,
+              "minItems": 3,
+              "prefixItems": [
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                },
+                {
+                  "maxLength": 200,
+                  "minLength": 1,
+                  "type": "string"
+                }
+              ],
+              "type": "array"
+            },
+            "maxItems": 48,
+            "title": "Pool",
+            "type": "array"
+          },
+          "pool_syntax": {
+            "items": {
+              "$ref": "#/components/schemas/Syntax"
+            },
+            "maxItems": 48,
+            "title": "Pool Syntax",
+            "type": "array"
+          },
+          "pos": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Pos",
+            "type": "string"
+          },
+          "preferred_category": {
+            "default": "",
+            "title": "Preferred Category",
+            "type": "string"
+          },
+          "profile": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Profile"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "request_id": {
+            "format": "uuid",
+            "title": "Request Id",
+            "type": "string"
+          },
+          "substitution_policy": {
+            "default": "required",
+            "enum": [
+              "required",
+              "bonus",
+              "cascade"
+            ],
+            "title": "Substitution Policy",
+            "type": "string"
+          },
+          "syntax": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Syntax"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "teaching": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Teaching"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "us": {
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Us",
+            "type": "string"
+          }
+        },
+        "required": [
+          "request_id",
+          "us",
+          "gb",
+          "pos",
+          "level",
+          "definitions",
+          "english",
+          "equivalents",
+          "excluded",
+          "examples",
+          "categories",
+          "pool"
+        ],
+        "title": "Input",
         "type": "object"
       }
     },
@@ -13260,7 +14327,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Input"
+                "$ref": "#/components/schemas/tsz_agent__supervisor__lexicon__Input"
               }
             }
           },
@@ -13569,7 +14636,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Input"
+                "$ref": "#/components/schemas/tsz_agent__supervisor__lexicon__Input"
               }
             }
           },
@@ -14422,7 +15489,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Input"
+                "$ref": "#/components/schemas/tsz_agent__supervisor__lexicon__Input"
               }
             }
           },
@@ -15974,6 +17041,843 @@
         "summary": "Ask About Form"
       }
     },
+    "/v2/lexicon/recognition": {
+      "post": {
+        "operationId": "recognition_suggestion_v2_lexicon_recognition_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/tsz_agent__supervisor__recognition__Input"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Result"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Recognition Suggestion"
+      }
+    },
+    "/v2/lexicon/recognition/group": {
+      "post": {
+        "operationId": "recognition_group_v2_lexicon_recognition_group_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GroupInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedPlans"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Recognition Group"
+      }
+    },
+    "/v2/lexicon/recognition/profile": {
+      "post": {
+        "operationId": "recognition_profile_v2_lexicon_recognition_profile_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProfileInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Profile"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "401": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "404": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "409": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "422": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "500": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          },
+          "503": {
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "code": {
+                      "title": "Code",
+                      "type": "string"
+                    },
+                    "detail": {
+                      "title": "Detail",
+                      "type": "string"
+                    },
+                    "status": {
+                      "title": "Status",
+                      "type": "integer"
+                    },
+                    "title": {
+                      "title": "Title",
+                      "type": "string"
+                    },
+                    "type": {
+                      "title": "Type",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "type",
+                    "title",
+                    "status",
+                    "detail",
+                    "code"
+                  ],
+                  "title": "ProblemDetails",
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Problem Details"
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "summary": "Recognition Profile"
+      }
+    },
     "/v2/lexicon/refresh": {
       "post": {
         "operationId": "refresh_lexicon_v2_lexicon_refresh_post",
@@ -16011,7 +17915,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/Input"
+                "$ref": "#/components/schemas/tsz_agent__supervisor__lexicon__Input"
               }
             }
           },
