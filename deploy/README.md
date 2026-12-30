@@ -31,7 +31,7 @@
 
 ## 迁移与恢复
 
-- 发布前核对独立数据库名称和当前 Alembic revision。需要升级 schema 时，[发布脚本](publish.sh) 先停止 API 和 worker，再由一次性容器显式执行 Alembic 升级。新版 API 和 worker 启动后检查该版本要求的 revision，当前 head 为 `0013_model_sources`。[就绪检查](../src/tsz_agent/storage.py)
+- 发布前核对独立数据库名称和当前 Alembic revision。需要升级 schema 时，[发布脚本](publish.sh) 先停止 API 和 worker，再由一次性容器显式执行 Alembic 升级。新版 API 和 worker 启动后检查该版本要求的 revision，当前 head 为 `0014_recognition`。[就绪检查](../src/tsz_agent/storage.py)
 - 同一宿主机同时只允许一个发布事务。部署前再次确认候选和 CI 版本，旧候选退出。
 - 验收要求受保护的 `/readyz` 返回 `ready`，API 和 worker 运行在同一候选镜像且没有发生重启。该门校验启动和数据库就绪，实际模型和 Rust 业务调用按改动范围另行验收。
 - 数据库 revision 未变化时，候选启动失败可恢复已识别的旧镜像。若升级失败或新 schema 下服务启动失败，保留结果供恢复，CD 不自动降级数据库。
@@ -51,3 +51,5 @@
 `0012` 不转换旧待审记录。测试资源清理由运维先用精确 `test_run` 只读列举 `agent_example_review_items` 和 `agent_example_review_batches`，以该范围内的完整 `item_keys` 核对所有批次引用（包括复用项），再从同批批次的 `attempts[].id` 对账到 `agent_model_calls`。同一个外部键可以存在于多个隔离范围，正式记录的 `test_run` 为 `NULL`。先停止该测试批写入；存在活动派发、待结算记录、未知费用或跨批引用时保留记录并报告，不直接删除。清理授权只覆盖已确认由该批独占的项、批次与调用记录；清理后以相同范围和键复查。普通历史/费用账本不按时间窗、profile 或词头删除。
 
 如维护仍启用的旧命题队列，切换或回退 worker 前先处理在途及待重试任务，检查点兼容见[版本和恢复](../docs/integration.md#版本和恢复)。
+
+单选练习补齐依赖 [0014_recognition](../migrations/versions/0014_recognition.py)。停旧版 API 和 worker 后升级，两者须同时使用新版本。每个义项的生成、判义、代入检查分别登记请求指纹与计费回执，外部调用状态不明时保留登记。回退前停止接收批次，核实在途请求并备份登记和用量。存在登记时迁移拒绝降级。应优先修复服务并保留登记，避免重复计费。

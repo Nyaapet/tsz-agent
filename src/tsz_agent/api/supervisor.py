@@ -18,6 +18,8 @@ from tsz_agent.supervisor import (
     form_assistant,
     gateway,
     lexicon,
+    recognition,
+    recognition_groups,
     studio,
     studio_context,
     workflow,
@@ -84,6 +86,20 @@ def build_router(settings: Settings, store: Store) -> APIRouter:
 
     def enabled() -> bool:
         return settings.supervisor_enabled and bool(settings.deepseek_api_key)
+
+    @router.post("/lexicon/recognition/group")
+    async def recognition_group(
+        body: recognition_groups.GroupInput,
+    ) -> recognition_groups.SharedPlans:
+        return await recognition_groups.generate(store, settings, body)
+
+    @router.post("/lexicon/recognition/profile")
+    async def recognition_profile(body: recognition.ProfileInput) -> recognition.Profile:
+        return await recognition.prepare_profile(store, settings, body)
+
+    @router.post("/lexicon/recognition")
+    async def recognition_suggestion(body: recognition.Input) -> recognition.Result:
+        return await recognition.generate(store, settings, body)
 
     @router.get("/lexicon/capability")
     async def supervisor_capability() -> dict[str, bool]:
