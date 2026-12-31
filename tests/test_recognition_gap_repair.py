@@ -143,7 +143,7 @@ async def test_relation_retry_keeps_the_original_phase_and_ledger(settings, monk
     async def call(store, cfg, key, phase, prompt, data):
         phases.append(phase)
         if len(phases) == 1:
-            raise Problem(422, "recognition_invalid_output")
+            raise Problem(422, "recognition_repairable_output")
         return dict(
             dimension="客运工具",
             links=[[1, "同样可载客但行驶在轨道上"], [2, "载客数量和路线均有不同"]],
@@ -235,3 +235,88 @@ async def test_mask_disagreement_requires_blind_itemized_recheck(settings, monke
     assert (not issues) == ok
     if ok:
         assert set(step.mask_possible) == {0, 1, 2, 3}
+
+
+@pytest.mark.parametrize(
+    ("model", "failure", "allowed"),
+    [
+        ("another-model", "entry_assistant_model_mismatch", False),
+        ("deepseek-flash", "model_incomplete", False),
+        ("deepseek-flash", "model_json_invalid", True),
+    ],
+)
+async def test_settlement_distinguishes_repairable_output_on_replay(
+    settings, store, monkeypatch, model, failure, allowed
+):
+    from pydantic import SecretStr
+
+    from tsz_agent.supervisor import gateway, recognition
+
+    cfg = settings.model_copy(
+        update={"supervisor_enabled": True, "deepseek_api_key": SecretStr("fixture")}
+    )
+    obj = Input.model_validate(payload())
+    phases = []
+
+    async def call(cfg, prompt, data, **kwargs):
+        phases.append(prompt)
+        return None, dict(
+            model=model,
+            input_tokens=10,
+            output_tokens=12,
+            failure_code=failure,
+            completion_observed=True,
+        )
+
+    monkeypatch.setattr(gateway, "complete_direct", call)
+    for _ in range(2):
+        with pytest.raises(Problem) as err:
+            await recognition._call(store, cfg, obj.request_id, "zh-relations-v1", "check", {})
+        assert err.value.code == (
+            "recognition_repairable_output" if allowed else "recognition_invalid_output"
+        )
+    assert len(phases) == 1
+
+
+async def test_specialist_budget_is_scoped_and_replay_is_free(settings, store, monkeypatch):
+    from pydantic import SecretStr
+
+    from tsz_agent.supervisor import gateway, recognition
+
+    cfg = settings.model_copy(
+        update={"supervisor_enabled": True, "deepseek_api_key": SecretStr("fixture")}
+    )
+    obj = Input.model_validate(payload())
+    obj.profile.role_only = True
+    calls = []
+
+    async def provider(cfg, prompt, data, **kwargs):
+        calls.append(prompt)
+        return {}, dict(model="deepseek-flash", input_tokens=10, output_tokens=12)
+
+    async def attempt(store, cfg, body, profile):
+        for n in range(11):
+            await recognition._call(store, cfg, body.request_id, f"retry-{n}", "question", {})
+
+    monkeypatch.setattr(gateway, "complete_direct", provider)
+    monkeypatch.setattr(cascade, "cascade", attempt)
+    for _ in range(2):
+        with pytest.raises(Problem) as err:
+            await recognition.generate(store, cfg, obj)
+        assert err.value.code == "recognition_budget"
+        assert recognition.stages_left.get() is None
+        assert len(calls) == 10
+
+
+async def test_known_consonant_sound_on_repaired_template(settings, monkeypatch):
+    obj = target("uniform", "noun", "N-COUNT")
+    audit = Assessment()
+
+    async def call(store, cfg, key, phase, instruction, ctx):
+        if phase == "stem-plan":
+            return {"frames": ["I need ____ for school."]}
+        assert ("I need a uniform for school.",) * 2 in ctx["stems"]
+        return {"valid": "1"}
+
+    monkeypatch.setattr(stems, "_call", call)
+    assert await stems.select_stem(None, settings, obj, obj.profile, audit)

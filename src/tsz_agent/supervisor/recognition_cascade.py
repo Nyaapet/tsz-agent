@@ -279,7 +279,7 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
                 store, settings, body.request_id, "zh-relations-v1", guide, relation_context
             )
         except Problem as exc:
-            if exc.code != "recognition_invalid_output":
+            if exc.code != "recognition_repairable_output":
                 raise
             # Retry only settled, unreadable output. No retry on ambiguous billing.
             audit.rejected.append("中文关联 · 返回无效，改用精简结构复核")

@@ -214,7 +214,13 @@ async def select_stem(
             ):
                 # Use the article independently in both locales, then validate the completed pair.
                 def fill(word: str) -> str:
-                    article = "an" if re.match("(?i)(hour|honest|heir|[aeiou])", word) else "a"
+                    vowel = re.match("(?i)(hour|honest|honor|heir|[aeiou])", word)
+                    article = (
+                        "an"
+                        if vowel
+                        and not word.lower().startswith(("one", "uni", "eur", "use", "usu"))
+                        else "a"
+                    )
                     return substitute(frame, article + " " + word)
 
                 admit((fill(body.us), fill(body.gb)), source)

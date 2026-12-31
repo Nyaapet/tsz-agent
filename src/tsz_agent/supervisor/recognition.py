@@ -216,6 +216,8 @@ async def _call(
                 raise Problem(409, "recognition_input_changed")
             if row[1] is None:
                 raise Problem(409, "recognition_call_unsettled")
+            if row[1] == {"repairable": True} and phase == "zh-relations-v1":
+                raise Problem(422, "recognition_repairable_output")
             if not isinstance(row[1], dict) or "output" not in row[1]:
                 raise Problem(422, "recognition_invalid_output")
             return dict(row[1]["output"])
@@ -248,6 +250,17 @@ async def _call(
         and not receipt.get("failure_code")
         and receipt.get("model") == selection.model_id
     )
+    repairable = (
+        phase == "zh-relations-v1"
+        and not valid
+        and receipt.get("failure_code") == "model_json_invalid"
+        and receipt.get("model") == selection.model_id
+        and receipt.get("completion_observed") is True
+        and all(
+            type(receipt.get(k)) is int and receipt[k] >= 0
+            for k in ("input_tokens", "output_tokens")
+        )
+    )
     metrics = ModelCallMetrics(
         phase="assistant",
         outcome="response",
@@ -273,10 +286,17 @@ async def _call(
                 text(
                     "UPDATE agent_recognition_calls SET result=CAST(:payload AS jsonb) WHERE call_id=:id"
                 ),
-                {"payload": json.dumps({"output": value} if valid else {}), "id": call_id},
+                {
+                    "payload": json.dumps(
+                        {"output": value} if valid else ({"repairable": True} if repairable else {})
+                    ),
+                    "id": call_id,
+                },
             )
 
     await gateway.persist_receipt(save)
+    if repairable:
+        raise Problem(422, "recognition_repairable_output")
     if not valid or not isinstance(value, dict):
         raise Problem(422, "recognition_invalid_output")
     return value
@@ -314,7 +334,7 @@ async def generate(store: Store, settings: Settings, body: Input) -> Result:
         if body.substitution_policy == "cascade":
             from .recognition_cascade import cascade
 
-            token = stages_left.set(12)
+            token = stages_left.set(10 if body.profile.role_only else 12)
             try:
                 return await cascade(store, settings, body, body.profile)
             finally:
