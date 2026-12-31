@@ -5,7 +5,37 @@ import re
 from .recognition import _mask
 
 
-def grammar_error(word: str, text: str, sub_pos: str) -> str:
+def needs_article(word: str, frame: str, sub_pos: str) -> bool:
+    """Clear bare singular objects, not a noun modifier, proper name or mass use."""
+    return bool(
+        sub_pos == "N-COUNT"
+        and not word.casefold().endswith("s")
+        and word.casefold()
+        not in {
+            "school",
+            "church",
+            "college",
+            "bed",
+            "hospital",
+            "home",
+            "work",
+            "class",
+            "prison",
+            "breakfast",
+            "lunch",
+            "dinner",
+            "time",
+            "help",
+            "sport",
+        }
+        and re.search(
+            r"\b(?:need|needs|chose|saw|sells?|found|buys?|bought|drew|met|gave me|brought|made|put|keeps?|repairing|tied|circled|planted|rented|live[sd]? in|moved into|light|have|has|for) +____(?=[.?!,]|$| (?:at|of|to|in|for|on|near|by|from|before|after|with|yesterday|every|behind|beside|under|next)\b)",
+            frame.casefold(),
+        )
+    )
+
+
+def grammar_error(word: str, text: str, sub_pos: str, frames: tuple[str, ...] = ()) -> str:
     try:
         mask = _mask(text, word).casefold()
     except ValueError:
@@ -28,7 +58,52 @@ def grammar_error(word: str, text: str, sub_pos: str) -> str:
         ):
             return "冠词与读音不匹配"
         if sub_pos in {"N-UNCOUNT-ABSTRACT", "N-UNCOUNT-MASS", "N-PLURAL", "N-COLL-UNCOUNT"}:
-            return "不可数或复数义不能直接接不定冠词"
+            # Guard the article at this occurrence, never authorize other uses.
+            fixed = sub_pos in {"N-UNCOUNT-ABSTRACT", "N-UNCOUNT-MASS"} and any(
+                len(f.split()) >= 3
+                and f.casefold().endswith(" " + article[1] + " " + w)
+                and (" " + before + w).endswith(" " + f.casefold())
+                for f in frames
+            )
+            if not fixed:
+                return "不可数或复数义不能直接接不定冠词"
+    if needs_article(w, mask, sub_pos):
+        return "单数可数名词缺少限定词"
+    if (
+        sub_pos == "N-COUNT"
+        and re.search(r"\b(?:two|three|four|five|six|seven|eight|nine|ten|pair of) +$", before)
+        and not w.endswith("s")
+        and w not in {"fish", "sheep", "deer", "children", "feet", "men", "women", "teeth"}
+    ):
+        return "数量与单数词形不一致"
+    if (
+        sub_pos.startswith("V-")
+        and sub_pos != "V-MOD"
+        and not w.endswith(("s", "ed", "ing"))
+        and w
+        not in {
+            "put",
+            "cut",
+            "hit",
+            "read",
+            "hurt",
+            "let",
+            "set",
+            "cost",
+            "shut",
+            "run",
+            "come",
+            "be",
+            "become",
+            "spread",
+            "split",
+        }
+        and re.fullmatch(
+            r"(?:he|she|it|(?:the|my|our|your|their|her|his) (?:brother|sister|father|mother|friend|teacher|sun|moon|child|dog|cat|lamp)) +",
+            before,
+        )
+    ):
+        return "第三人称单数与动词原形不匹配"
     modal = r"(?:can|could|must|may|would|shall|should|will|cannot|might)"
     if re.search(rf"\b{modal} {modal}\b", t):
         return "情态动词重复"
@@ -130,6 +205,22 @@ def grammar_error(word: str, text: str, sub_pos: str) -> str:
 # These prompts disproportionately reveal the missing target even with a
 # second plausible translation. Reject at stem selection, before paid review.
 _FIXED_FRAMES = {
+    "painter": r"\bpaint(?:s|ed|ing)?\b",
+    "winner": r"\b(?:win|wins|won|winning)\b",
+    "toilet": r"\bflush(?:es|ed|ing)? (?:the |a )?____",
+    "sun": r"____ (?:rises|rose) in the east",
+    "east": r"\bsun (?:rises|rose) in the ____",
+    "air": r"\b(?:window|door)\b.*\bfresh ____",
+    "bell": r"\b(?:ring|rings|rang|rung) (?:the |a )?____",
+    "slice": r"\b____ of bread\b",
+    "planet": r"\b(?:mars|earth|venus|jupiter)\b.*\b____ from the sun\b",
+    "line": r"\bdraw a straight ____",
+    "knife": r"\bcut\b.*\bwith (?:a|the) ____",
+    "laugh": r"\b____ at\b.*\bfunny\b",
+    "joke": r"\b____\b.*\b(?:laugh|laughed|laughing)\b",
+    "simple": r"\b____ and easy\b",
+    "drive": r"\b____ (?:a|the) car\b",
+    "pupil": r"\b____ (?:of|in) (?:the|her|his) eye\b",
     "fortune": r"\b(?:make|makes|made|making|cost|costs|costing|earn|earned|winning|won) (?:a |an )?(?:small |huge |absolute )?____\b",
     "attention": r"\b(?:pay|pays|paid|paying) (?:close |special |more )?____\b",
     "decision": r"\b(?:make|makes|made|making|take|took) (?:a |the |my |his |her |our |their )?(?:final |difficult )?____\b",

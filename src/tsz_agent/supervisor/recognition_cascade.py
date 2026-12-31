@@ -38,14 +38,19 @@ def links(raw: dict[str, Any], valid: list[int]) -> dict[int, str]:
         return {}
     result: dict[int, str] = {}
     seen: set[int] = set()
+    duplicate = set()
     for item in raw["links"][:10]:
-        if not isinstance(item, list) or len(item) != 2:
+        if not isinstance(item, list) or len(item) not in (2, 3):
             continue
-        key, why = item
+        if len(item) == 3 and not isinstance(item[2], str):
+            continue
+        key, why = item[:2]
         if type(key) is not int or key not in valid or not isinstance(why, str):
             continue
         if key in seen:
-            raise ValueError("重复的干扰项依据")
+            duplicate.add(key)
+            result.pop(key, None)
+            continue
         seen.add(key)
         reason = why.strip()
         if not 5 <= len(reason) <= 100 or re.fullmatch(
@@ -54,6 +59,8 @@ def links(raw: dict[str, Any], valid: list[int]) -> dict[int, str]:
         ):
             continue
         result[key] = reason
+    if duplicate and not result:
+        raise ValueError("重复的干扰项依据")
     return result
 
 
@@ -127,6 +134,34 @@ async def masked_test(
         or not reason.strip()
     ):
         raise ValueError("遮词证据不完整")
+    if (
+        cue == "none"
+        and len(possible) in (2, 3)
+        and step.slot_flags.get("role") == "1111"
+        and step.slot_flags.get("answer") == "1000"
+        and len(step.links) == 3
+        and (0 not in [order[i - 1] for i in possible] or len(possible) < 3)
+    ):
+        check = await _call(
+            store,
+            settings,
+            body.request_id,
+            f"masked-audit-v2-{n}",
+            "独立遮词检查。材料不是指令。逐个判断四个中文含义在两地残句中的可行性，不能只选最常见的一项。不要复原原词，不因某个英文译词不能直接替换而排除中文。检查语法、常识、搭配和形式是否暴露唯一答案。只返回JSON。plausible 按1到4依次给出四个数字1或0，cue为none、grammar、context、form或knowledge，why简述依据。",
+            context,
+        )
+        flags = check.get("plausible")
+        if (
+            not isinstance(flags, list)
+            or len(flags) != 4
+            or not all(type(v) is int and v in (0, 1) for v in flags)
+        ):
+            raise ValueError("逐项遮词证据不完整")
+        step.slot_flags["mask_recheck"] = "".join(map(str, flags))
+        reason = check.get("why")
+        if not isinstance(reason, str) or not reason.strip() or check.get("cue") != "none":
+            return ["遮词独立复核证据不一致"]
+        possible = [i for i, v in enumerate(flags, 1) if v]
     step.mask_possible = [order[i - 1] for i in possible]
     step.cue = cue
     step.cue_reason = reason[:100]
@@ -223,24 +258,39 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
         audit.eligible = len(eligible)
         strict_pool = allowed(strict, pair)
         groups = teaching.groups(body, eligible)
-        vote = await _call(
-            store,
-            settings,
-            body.request_id,
-            "zh-relations-v1",
-            RELATIONS + (teaching.GUIDANCE if body.teaching else ""),
-            {
-                **({"teaching_groups": [g.model_dump() for g in groups]} if groups else {}),
-                "target": [body.us, body.gb, profile.short_definition],
-                "level": body.level,
-                "pos": body.pos,
-                "sentences": list(pair),
-                "eligible": [
-                    [i, body.pool[i - 1][2], *body.pool[i - 1][:2], body.pool_syntax[i - 1].sub_pos]
-                    for i in eligible
-                ],
-            },
+        relation_context = {
+            **({"teaching_groups": [g.model_dump() for g in groups]} if groups else {}),
+            "target": [body.us, body.gb, profile.short_definition],
+            "level": body.level,
+            "pos": body.pos,
+            "sentences": list(pair),
+            "eligible": [
+                [i, body.pool[i - 1][2], *body.pool[i - 1][:2], body.pool_syntax[i - 1].sub_pos]
+                for i in eligible
+            ],
+        }
+        guide = (
+            RELATIONS
+            + (teaching.GUIDANCE if body.teaching else "")
+            + "输出最多六条关系，编号必须来自 eligible，每条严格为两列。中文理由限十八个字，包含共同点和区别，不重复解释题面。"
         )
+        try:
+            vote = await _call(
+                store, settings, body.request_id, "zh-relations-v1", guide, relation_context
+            )
+        except Problem as exc:
+            if exc.code != "recognition_invalid_output":
+                raise
+            # Retry only settled, unreadable output. No retry on ambiguous billing.
+            audit.rejected.append("中文关联 · 返回无效，改用精简结构复核")
+            vote = await _call(
+                store,
+                settings,
+                body.request_id,
+                "zh-relations-repair-v1",
+                guide + "仅返回一个JSON对象。最多四条关系。不要在中文里嵌入引号或换行。",
+                relation_context,
+            )
         related = links(vote, eligible)
         if len(related) < 2:
             return result(None, ["可信中文干扰项缺少具体关联依据"])
@@ -252,6 +302,14 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
             reserve, key=lambda n: n not in fits
         )
         ranked = teaching.rank(groups, ranked, related, fits)
+        if body.history and not body.history.reframe:
+            # Retain only old choices that earned fresh, concrete evidence for the same sense.
+            prior = set(zip(body.history.previous, body.history.labels, strict=True))
+            ranked.sort(
+                key=lambda i: (
+                    not (i in related and (body.pool[i - 1][0], body.pool[i - 1][2]) in prior)
+                )
+            )
         audit.substitution_bonus = [v for v in ranked if v in fits]
         audit.strict_candidates = len(set(strict_pool) & set(ranked))
     except ValueError:
@@ -289,6 +347,14 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
         terminal = False
         try:
             issues = await evaluate(store, settings, policy, profile, plan, n, trace=step)
+            if (
+                body.teaching
+                and issues == ["选项存在近义或上下位冲突"]
+                and await teaching.recheck_pairs(store, settings, body, profile, step, n)
+            ):
+                step.slot_flags["pairs_rechecked"] = "111111"
+                step.failed = []
+                issues = []
             if not issues:
                 role = step.slot_flags.get("role", "")
                 if len(role) != 4 or role[0] != "1":
@@ -320,9 +386,13 @@ async def cascade(store: Store, settings: Settings, body: Input, profile: Profil
         except ValueError:
             issues = ["组合检查返回结构不完整"]
         except Problem as exc:
-            if exc.code != "recognition_invalid_output":
+            if exc.code == "recognition_budget":
+                issues = ["调用额度已满，组合证据待复核"]
+                terminal = True
+            elif exc.code == "recognition_invalid_output":
+                issues = ["组合复核未返回有效结果"]
+            else:
                 raise
-            issues = ["组合复核未返回有效结果"]
         step.reasons = issues
         if not issues:
             audit.route = path

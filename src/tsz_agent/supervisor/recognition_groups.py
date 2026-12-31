@@ -59,6 +59,14 @@ def well_formed(pos: str, frame: str) -> bool:
     left, right = re.findall(tokens, before), re.findall(tokens, after)
     if pos in ("preposition", "determiner") and not right:
         return False
+    if pos == "conjunction" and not left:
+        # A fronted subordinate clause needs both an antecedent and a main clause.
+        clause, comma, main = after.partition(",")
+        return bool(
+            comma
+            and min(len(re.findall(tokens, x)) for x in (clause, main)) >= 2
+            and len(right) <= 17
+        )
     if pos == "conjunction" and (len(left) < 2 or len(right) < 2):
         return False
     if pos == "pronoun" and not (left or right):
@@ -86,6 +94,27 @@ def compatible_slot(pos: str, frame: str, words: list[str]) -> bool:
         pos == "pronoun"
         and re.search(r"\b(?:call|invite|help|meet|saw|thank|visit|with|for|from|to)\s+$", before)
         and lexemes & {"he", "she", "they", "we", "i", "who"}
+    ):
+        return False
+    if (
+        pos == "conjunction"
+        and not before.strip()
+        and not lexemes
+        <= {
+            "if",
+            "though",
+            "although",
+            "when",
+            "unless",
+            "while",
+            "before",
+            "after",
+            "because",
+            "since",
+            "until",
+            "as",
+            "once",
+        }
     ):
         return False
     if pos == "conjunction" and lexemes & {"if", "though", "although", "when", "unless"}:

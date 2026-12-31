@@ -161,7 +161,9 @@ def contradicts(assigned: str, reading: str, others: list[str]) -> bool:
     return any(terms(other) & observed for other in others)
 
 
-def contextual_conflict(frame: str, assigned: str, reading: str, others: list[str]) -> bool:
+def contextual_conflict(
+    frame: str, assigned: str, reading: str, others: list[str], equivalents: list[str] | None = None
+) -> bool:
     # Short translations often omit 运动. Consult the actual construction
     # only when the source distinguishes the activity from a physical object.
     if re.search(r"\bplay(?:ed|s|ing)?\s+____\b", frame, re.I):
@@ -169,6 +171,8 @@ def contextual_conflict(frame: str, assigned: str, reading: str, others: list[st
             return True
         if assigned.endswith("球运动") and reading.strip() == assigned.removesuffix("运动"):
             return False
+    if equivalents and assigned in equivalents and reading.strip() in equivalents:
+        return False
     return contradicts(assigned, reading, others)
 
 
@@ -307,7 +311,7 @@ async def evaluate(
         # conceal evidence that this very stem teaches the wrong meaning.
         trace.readings = [independent.readings[ids.index(i)] for i in [0, *plan.choices]]
         reading = trace.readings[0]
-        if contextual_conflict(masked[0], target[2], reading, body.excluded) or (
+        if contextual_conflict(masked[0], target[2], reading, body.excluded, body.equivalents) or (
             reading.strip() != target[2] and reading.strip() in labels
         ):
             trace.failed = [0]
@@ -362,9 +366,15 @@ async def evaluate(
                 or check.fits[j] != "1"
                 or independent.readings[j].strip() in ("", "?", "？")
                 or contextual_conflict(
-                    masked[0], op[2], independent.readings[j], alternates.get(op, [])
+                    masked[0],
+                    op[2],
+                    independent.readings[j],
+                    alternates.get(op, []),
+                    body.equivalents if ids[j] == 0 else None,
                 )
             )
+            if invalid:
+                trace.slot_flags["reading_error"] = "1"
             if invalid and ids[j] not in trace.failed:
                 trace.failed.append(ids[j])
         if 0 in trace.failed:
@@ -385,7 +395,13 @@ async def evaluate(
     if check.fits != "1111":
         return ["替换句的语法或词性不自然"]
     collision = any(
-        contextual_conflict(masked[0], opt[2], reading, alternates.get(opt, []))
+        contextual_conflict(
+            masked[0],
+            opt[2],
+            reading,
+            alternates.get(opt, []),
+            body.equivalents if opt == target else None,
+        )
         for opt, reading in zip(options, independent.readings, strict=True)
     )
     broad = location_overlap([opt[2] for opt in options])

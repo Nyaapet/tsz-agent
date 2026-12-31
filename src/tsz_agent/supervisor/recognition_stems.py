@@ -16,7 +16,7 @@ from tsz_agent.config import Settings
 from tsz_agent.storage import Store
 
 from .recognition import Assessment, Attempt, Input, Profile, Result, _call, _mask
-from .recognition_grammar import collocation_cue, grammar_error
+from .recognition_grammar import collocation_cue, grammar_error, needs_article
 from .recognition_groups import STRATEGY, compatible_slot
 from .recognition_plans import WEAK, Plan, checked_options, evaluate, reconsider, substitute
 
@@ -33,7 +33,7 @@ Pair = tuple[str, str]
 def valid_target(body: Input, pair: Pair) -> str:
     assert body.syntax is not None
     for word, text in zip((body.us, body.gb), pair, strict=True):
-        why = grammar_error(word, text, body.syntax.sub_pos)
+        why = grammar_error(word, text, body.syntax.sub_pos, tuple(body.syntax.frames))
         if why:
             return why
         frame = _mask(text, word)
@@ -166,6 +166,7 @@ async def select_stem(
             body.request_id,
             "stem-plan",
             STEM_PLAN
+            + "用第三人称单数会令动词原形不合语法时请用复数主语或情态动词。每个空位只写 ____，禁止重复目标。可数单数主动给限定词。不得用典型动作、功能、定义、同根词或常识复述答案。"
             + STRATEGY.get(body.pos, "")
             + (
                 "teaching_axes 是可用的教学对照维度。尽量使同一维度多个对象在该句都自然成立。不能用同根释义或典型搭配直接送出答案。"
@@ -191,13 +192,34 @@ async def select_stem(
         frames = raw.get("frames")
 
         def add_frame(frame: Any, source: str) -> None:
+            if source == "generated" and isinstance(frame, str) and "_" not in frame:
+                try:
+                    frame = _mask(frame, body.us)
+                except ValueError:
+                    try:
+                        frame = _mask(frame, body.gb)
+                    except ValueError:
+                        return
             if (
                 not isinstance(frame, str)
                 or frame.count("_") != 4
                 or not re.search(r"(?<![\w'’-])____(?![\w'’-])", frame)
             ):
                 return
-            admit((substitute(frame.strip(), body.us), substitute(frame.strip(), body.gb)), source)
+            frame = frame.strip()
+            if (
+                source == "generated"
+                and body.syntax
+                and needs_article(body.us, frame, body.syntax.sub_pos)
+            ):
+                # Use the article independently in both locales, then validate the completed pair.
+                def fill(word: str) -> str:
+                    article = "an" if re.match("(?i)(hour|honest|heir|[aeiou])", word) else "a"
+                    return substitute(frame, article + " " + word)
+
+                admit((fill(body.us), fill(body.gb)), source)
+                return
+            admit((substitute(frame, body.us), substitute(frame, body.gb)), source)
 
         if not reframe:
             for hint in body.patterns[:2]:
@@ -230,7 +252,17 @@ async def select_stem(
         {**ctx, "stems": candidates},
     )
     valid = vote.get("valid")
-    if not isinstance(valid, str) or len(valid) != len(candidates) or set(valid) - set("01"):
+    if (
+        not isinstance(valid, str)
+        or len(valid) != len(candidates)
+        or set(valid) - set("01")
+        or (
+            body.teaching
+            and valid
+            and "1" not in valid
+            and any(proposals[p][0] == "published" for p in candidates)
+        )
+    ):
         # Do not infer where a malformed sequence starts or which dialect it
         # represents. Collect an explicit decision for every sentence and locale.
         audit.locale_recheck = True
