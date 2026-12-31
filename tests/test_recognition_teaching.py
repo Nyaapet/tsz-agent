@@ -154,7 +154,12 @@ async def test_teaching_review_is_independent_and_binds_text(settings, store, mo
         if case == "exact":
             assert last["confirmed_label"] == "出租车"
         n = len(calls)
-        assert sum("candidates_zh" in c for c in calls) == (0 if case == "cross" else 1)
+        answers = [c for c in calls if "candidates_zh" in c]
+        assert len(answers) == {"cross": 0, "conflict": 2}.get(case, 1)
+        if case == "conflict":
+            assert answers[1]["candidates_zh"] == answers[0]["candidates_zh"][::-1]
+            assert not last["confirmed_label"]
+        assert n <= 12
         assert (await client.post("/v2/lexicon/recognition", json=q)).json() == obj and n == len(
             calls
         )

@@ -152,7 +152,11 @@ async def evaluate_bonus(
         return ["目标句独立读义不确定"]
     trace.readings = readings
     if contextual_conflict(
-        _mask(original[0], body.us), profile.short_definition, readings[0], body.excluded
+        _mask(original[0], body.us),
+        profile.short_definition,
+        readings[0],
+        body.excluded,
+        body.equivalents,
     ):
         trace.failed = [0]
         return ["目标句命中同形词的其他义项"]
@@ -187,6 +191,8 @@ async def evaluate_bonus(
         "1" if numbers.index(i) + 1 in members else "0" for i in [0, *plan.choices]
     )
     trace.failed = [v for i, v in enumerate(numbers, 1) if i not in grounded or i in outliers]
+    if outliers:
+        trace.slot_flags["outlier"] = "1"
     map_pairs(trace, conflict, numbers)
     if 0 in trace.failed:
         return ["目标句的实际读法或语法不符"]
